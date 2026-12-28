@@ -1,0 +1,416 @@
+{
+  "01": {
+    "path": "assets/01-cover-v20.webp",
+    "sourceSize": [
+      2048,
+      1537
+    ],
+    "coverSize": [
+      960,
+      1280
+    ],
+    "sourceRect": [
+      714,
+      0,
+      1152,
+      1536
+    ],
+    "destRect": [
+      0,
+      0,
+      960,
+      1280
+    ]
+  },
+  "02": {
+    "path": "assets/02-cover-v20.webp",
+    "sourceSize": [
+      2048,
+      2047
+    ],
+    "coverSize": [
+      960,
+      1280
+    ],
+    "sourceRect": [
+      298,
+      519,
+      1125,
+      1500
+    ],
+    "destRect": [
+      0,
+      0,
+      960,
+      1280
+    ]
+  },
+  "03": {
+    "path": "assets/03-cover-v20.webp",
+    "sourceSize": [
+      2047,
+      1537
+    ],
+    "coverSize": [
+      960,
+      1280
+    ],
+    "sourceRect": [
+      605,
+      190,
+      960,
+      1280
+    ],
+    "destRect": [
+      0,
+      0,
+      960,
+      1280
+    ]
+  },
+  "04": {
+    "path": "assets/04-cover-v20.webp",
+    "sourceSize": [
+      2048,
+      1280
+    ],
+    "coverSize": [
+      960,
+      1280
+    ],
+    "sourceRect": [
+      575,
+      0,
+      960,
+      1280
+    ],
+    "destRect": [
+      0,
+      0,
+      960,
+      1280
+    ]
+  },
+  "05": {
+    "path": "assets/05-cover-v20.webp",
+    "sourceSize": [
+      1537,
+      2048
+    ],
+    "coverSize": [
+      960,
+      1280
+    ],
+    "sourceRect": [
+      142,
+      33,
+      1395,
+      1860
+    ],
+    "destRect": [
+      0,
+      0,
+      960,
+      1280
+    ]
+  },
+  "06": {
+    "path": "assets/06-cover-v20.webp",
+    "sourceSize": [
+      1537,
+      2048
+    ],
+    "coverSize": [
+      960,
+      1280
+    ],
+    "sourceRect": [
+      0,
+      0,
+      1536,
+      2048
+    ],
+    "destRect": [
+      0,
+      0,
+      960,
+      1280
+    ]
+  },
+  "07": {
+    "path": "assets/07-cover-v20.webp",
+    "sourceSize": [
+      1384,
+      2048
+    ],
+    "coverSize": [
+      960,
+      1280
+    ],
+    "sourceRect": [
+      0,
+      102,
+      1383,
+      1844
+    ],
+    "destRect": [
+      0,
+      0,
+      960,
+      1280
+    ]
+  },
+  "08": {
+    "path": "assets/08-cover-v20.webp",
+    "sourceSize": [
+      1280,
+      2048
+    ],
+    "coverSize": [
+      960,
+      1280
+    ],
+    "sourceRect": [
+      330,
+      1168,
+      660,
+      880
+    ],
+    "destRect": [
+      0,
+      0,
+      960,
+      1280
+    ]
+  },
+  "09": {
+    "path": "assets/09-cover-v20.webp",
+    "sourceSize": [
+      1365,
+      2048
+    ],
+    "coverSize": [
+      960,
+      1280
+    ],
+    "sourceRect": [
+      0,
+      155,
+      1365,
+      1820
+    ],
+    "destRect": [
+      0,
+      0,
+      960,
+      1280
+    ]
+  },
+  "10": {
+    "path": "assets/10-cover-v20.webp",
+    "sourceSize": [
+      1537,
+      2048
+    ],
+    "coverSize": [
+      960,
+      1280
+    ],
+    "sourceRect": [
+      192,
+      297,
+      1275,
+      1700
+    ],
+    "destRect": [
+      0,
+      0,
+      960,
+      1280
+    ]
+  },
+  "11": {
+    "path": "assets/11-cover-v20.webp",
+    "sourceSize": [
+      1280,
+      2048
+    ],
+    "coverSize": [
+      960,
+      1280
+    ],
+    "sourceRect": [
+      0,
+      388,
+      1200,
+      1600
+    ],
+    "destRect": [
+      0,
+      0,
+      960,
+      1280
+    ]
+  },
+  "12": {
+    "path": "assets/12-cover-v20.webp",
+    "sourceSize": [
+      1537,
+      2048
+    ],
+    "coverSize": [
+      960,
+      1280
+    ],
+    "sourceRect": [
+      245,
+      448,
+      1200,
+      1600
+    ],
+    "destRect": [
+      0,
+      0,
+      960,
+      1280
+    ]
+  },
+  "13": {
+    "path": "assets/13-cover-v20.webp",
+    "sourceSize": [
+      1365,
+      2048
+    ],
+    "coverSize": [
+      960,
+      1280
+    ],
+    "sourceRect": [
+      0,
+      0,
+      1365,
+      1820
+    ],
+    "destRect": [
+      0,
+      0,
+      960,
+      1280
+    ]
+  },
+  "14": {
+    "path": "assets/14-cover-v20.webp",
+    "sourceSize": [
+      1537,
+      2048
+    ],
+    "coverSize": [
+      960,
+      1280
+    ],
+    "sourceRect": [
+      0,
+      0,
+      1536,
+      2048
+    ],
+    "destRect": [
+      0,
+      0,
+      960,
+      1280
+    ]
+  },
+  "15": {
+    "path": "assets/15-cover-v20.webp",
+    "sourceSize": [
+      2048,
+      1537
+    ],
+    "coverSize": [
+      960,
+      1280
+    ],
+    "sourceRect": [
+      796,
+      0,
+      1152,
+      1536
+    ],
+    "destRect": [
+      0,
+      0,
+      960,
+      1280
+    ]
+  },
+  "16": {
+    "path": "assets/16-cover-v20.webp",
+    "sourceSize": [
+      2048,
+      1152
+    ],
+    "coverSize": [
+      960,
+      1280
+    ],
+    "sourceRect": [
+      612,
+      0,
+      864,
+      1152
+    ],
+    "destRect": [
+      0,
+      0,
+      960,
+      1280
+    ]
+  },
+  "17": {
+    "path": "assets/17-cover-v20.webp",
+    "sourceSize": [
+      2048,
+      1365
+    ],
+    "coverSize": [
+      960,
+      1280
+    ],
+    "sourceRect": [
+      330,
+      208,
+      855,
+      1140
+    ],
+    "destRect": [
+      0,
+      0,
+      960,
+      1280
+    ]
+  },
+  "18": {
+    "path": "assets/18-cover-v20.webp",
+    "sourceSize": [
+      1536,
+      2048
+    ],
+    "coverSize": [
+      960,
+      1280
+    ],
+    "sourceRect": [
+      199,
+      429,
+      1200,
+      1600
+    ],
+    "destRect": [
+      0,
+      0,
+      960,
+      1280
+    ]
+  }
+}

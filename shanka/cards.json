@@ -1,0 +1,166 @@
+[
+  {
+    "id": "01",
+    "title": "窗边的夏日",
+    "width": 839,
+    "height": 654,
+    "photoWidth": 2048,
+    "photoHeight": 1537,
+    "photo": "assets/01-photo.webp"
+  },
+  {
+    "id": "02",
+    "title": "地下梦境",
+    "width": 675,
+    "height": 722,
+    "photoWidth": 2048,
+    "photoHeight": 2047,
+    "photo": "assets/02-photo.webp"
+  },
+  {
+    "id": "03",
+    "title": "湖畔",
+    "width": 839,
+    "height": 654,
+    "photoWidth": 2047,
+    "photoHeight": 1537,
+    "photo": "assets/03-photo.webp"
+  },
+  {
+    "id": "04",
+    "title": "绿色房间",
+    "width": 917,
+    "height": 638,
+    "photoWidth": 2048,
+    "photoHeight": 1280,
+    "photo": "assets/04-photo.webp",
+    "mosaic": "assets/04-mosaic.png"
+  },
+  {
+    "id": "05",
+    "title": "梦游",
+    "width": 679,
+    "height": 883,
+    "photoWidth": 1537,
+    "photoHeight": 2048,
+    "photo": "assets/05-photo.webp"
+  },
+  {
+    "id": "06",
+    "title": "消费的仪式",
+    "width": 679,
+    "height": 883,
+    "photoWidth": 1537,
+    "photoHeight": 2048,
+    "photo": "assets/06-photo.webp"
+  },
+  {
+    "id": "07",
+    "title": "春樱",
+    "width": 625,
+    "height": 893,
+    "photoWidth": 1384,
+    "photoHeight": 2048,
+    "photo": "assets/07-photo.webp"
+  },
+  {
+    "id": "08",
+    "title": "冬日之树",
+    "width": 582,
+    "height": 893,
+    "photoWidth": 1280,
+    "photoHeight": 2048,
+    "photo": "assets/08-photo.webp"
+  },
+  {
+    "id": "09",
+    "title": "金色人像",
+    "width": 617,
+    "height": 893,
+    "photoWidth": 1365,
+    "photoHeight": 2048,
+    "photo": "assets/09-photo.webp"
+  },
+  {
+    "id": "10",
+    "title": "白翼",
+    "width": 679,
+    "height": 883,
+    "photoWidth": 1537,
+    "photoHeight": 2048,
+    "photo": "assets/10-photo.webp"
+  },
+  {
+    "id": "11",
+    "title": "秋日",
+    "width": 582,
+    "height": 893,
+    "photoWidth": 1280,
+    "photoHeight": 2048,
+    "photo": "assets/11-photo.webp"
+  },
+  {
+    "id": "12",
+    "title": "光的入口",
+    "width": 679,
+    "height": 883,
+    "photoWidth": 1537,
+    "photoHeight": 2048,
+    "photo": "assets/12-photo.webp"
+  },
+  {
+    "id": "13",
+    "title": "杯中的光",
+    "width": 617,
+    "height": 893,
+    "photoWidth": 1365,
+    "photoHeight": 2048,
+    "photo": "assets/13-photo.webp"
+  },
+  {
+    "id": "14",
+    "title": "雨窗",
+    "width": 679,
+    "height": 883,
+    "photoWidth": 1537,
+    "photoHeight": 2048,
+    "photo": "assets/14-photo.webp"
+  },
+  {
+    "id": "15",
+    "title": "午后",
+    "width": 839,
+    "height": 654,
+    "photoWidth": 2048,
+    "photoHeight": 1537,
+    "photo": "assets/15-photo.webp"
+  },
+  {
+    "id": "16",
+    "title": "云野",
+    "width": 915,
+    "height": 611,
+    "photoWidth": 2048,
+    "photoHeight": 1152,
+    "photo": "assets/16-photo.webp"
+  },
+  {
+    "id": "17",
+    "title": "电子世界",
+    "width": 917,
+    "height": 656,
+    "photoWidth": 2048,
+    "photoHeight": 1365,
+    "photo": "assets/17-photo.webp",
+    "mosaic": "assets/17-mosaic.png"
+  },
+  {
+    "id": "18",
+    "title": "青月",
+    "width": 660,
+    "height": 873,
+    "photoWidth": 1536,
+    "photoHeight": 2048,
+    "photo": "assets/18-photo.jpg"
+  }
+]
