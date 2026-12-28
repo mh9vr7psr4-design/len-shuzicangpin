@@ -1,0 +1,1459 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101521">
+<title>大难不死的孩子 / THE BOY WHO LIVED</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;background:#101521;color:#fff3c9}
+body{overflow:hidden}
+canvas{display:block;position:fixed;inset:0;width:100%;height:100%;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;outline:none}
+#art-audio-toggle{position:fixed;z-index:2;right:max(12px,env(safe-area-inset-right));bottom:max(12px,env(safe-area-inset-bottom));width:44px;height:44px;padding:11px;border:0;background:transparent;color:#fff3c9;opacity:.52;cursor:pointer;display:grid;place-items:center;touch-action:manipulation}
+#art-audio-toggle:hover,#art-audio-toggle:focus-visible{opacity:1}
+#art-audio-toggle:focus-visible{outline:1px solid currentColor;border-radius:50%}
+#art-audio-toggle[aria-pressed="true"] .sound-waves{display:none}
+#art-audio-toggle[aria-pressed="false"] .sound-muted{display:none}
+</style>
+</head>
+<body>
+<canvas id="art" tabindex="0" role="application"
+ aria-label="风暴中的守光少年。移动指针改变风向，按住蓄光，松开驱散云幕。空格键施法，R 键重置，M 键切换音效。"
+ aria-keyshortcuts="Space R M"></canvas>
+<!-- S1 原始视觉保留；临时原创程序化非音乐音效，非 Sound 生成。 -->
+<button id="art-audio-toggle" type="button" aria-label="关闭音效" aria-pressed="false" title="关闭音效 (M)"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 9h4l5-4v14l-5-4h-4z"/><g class="sound-waves"><path d="M16 9c1.6 1.7 1.6 4.3 0 6M19 6.5c3 3.2 3 7.8 0 11"/></g><path class="sound-muted" d="m16.5 9 5 6m0-6-5 6"/></svg></button>
+<script>
+/* Temporary original non-musical procedural foley; not Sound-generated.
+ * No samples, downloads, melody, dependencies, or scene-specific input ownership.
+ * Copyright of original code remains with project. */
+(() => {
+  'use strict';
+  const profiles = {
+    hushenhuwei: {
+      // Crystalline contact, soft hoof and air; air burst is clean, not a bass explosion.
+      touch: {duration:.19, gain:.074, cooldown:.065, layers:[[.42, 1400, 5100, .004, .095, 0],[.35, 440, 2100, .007, .045, .021],[.18, 2700, 8500, .003, .052, .033]]},
+      begin: {duration:.27, gain:.057, cooldown:.16, layers:[[.75, 125, 1300, .035, .13,0],[.23, 900, 3500,.018,.07,.035]]},
+      release: {duration:.99, gain:.20, cooldown:.34, layers:[[.52, 120, 870,.017,.24,0],[.63, 640, 5400,.012,.31,.008],[.35, 1600,7000,.055,.23,.11],[.37,85,620,.10,.25,.25]]},
+      settle: {duration:.39,gain:.038,cooldown:.22,layers:[[.60,155,1250,.06,.17,0],[.30,1200,4200,.04,.12,.06]]},
+      reset: {duration:.22,gain:.048,cooldown:.22,layers:[[.62,130,920,.016,.075,0],[.42,1100,3900,.007,.072,.015]]},
+      motion: {duration:.18,gain:.065,cooldown:.09,layers:[[.85,70,520,.004,.035,0],[.30,500,2500,.004,.065,.012]]},
+      // Two different broadband air textures crossfade in proportion to charge.
+      bed: {gain:.062,gentle:[.95,130,1600],strong:[.76,420,4800]}
+    },
+    dananbusidehaizi: {
+      touch: {duration:.15, gain:.082,cooldown:.055,layers:[[.65,1950,9800,.001,.023,0],[.48,520,4700,.004,.046,.014],[.42,2700,10800,.001,.021,.045]]},
+      begin: {duration:.31,gain:.064,cooldown:.16,layers:[[.8,95,720,.025,.18,0],[.43,1050,4400,.008,.07,.033]]},
+      release: {duration:1.15,gain:.25,cooldown:.42,layers:[[1,1400,10500,.001,.048,0],[.54,470,4500,.003,.12,.012],[.75,40,320,.018,.32,.026],[.44,75,850,.09,.25,.14],[.27,80,420,.10,.20,.38]]},
+      settle: {duration:.55,gain:.041,cooldown:.22,layers:[[.76,80,940,.055,.19,0],[.20,1100,5000,.014,.1,.1]]},
+      reset: {duration:.22,gain:.055,cooldown:.22,layers:[[.70,145,940,.009,.07,0],[.30,1000,6700,.001,.024,.021]]},
+      motion: {duration:.25,gain:.046,cooldown:.09,layers:[[.65,170,1180,.025,.105,0],[.45,820,4200,.012,.07,.023]]},
+      bed: {gain:.073,gentle:[.95,80,850],strong:[.72,570,6200]}
+    }
+  };
+  const clamp=(v,lo=0,hi=1)=>Math.max(lo,Math.min(hi,v));
+  const finite=(v,f)=>Number.isFinite(v)?v:f;
+  const RATE=32000, MAX_VOICES=6, TIMEOUT=.57;
+  // Local seeded PRNG prevents interference with scene randomness.
+  function generator(seed) {
+    let s=seed|0;
+    return ()=>{s^=s<<13;s^=s>>>17;s^=s<<5;return ((s>>>0)/4294967296)*2-1;};
+  }
+  function band(lo,hi,rng) {
+    const a=1-Math.exp(-2*Math.PI*lo/RATE),b=1-Math.exp(-2*Math.PI*hi/RATE);
+    let l=0,h=0;
+    return ()=>{const x=rng();h+=b*(x-h);l+=a*(h-l);return h-l;};
+  }
+  function normalize(out,target=.8) {
+    let peak=1e-5;for(const x of out)peak=Math.max(peak,Math.abs(x));
+    for(let i=0;i<out.length;i++)out[i]*=target/peak;
+    return out;
+  }
+  function transient(def,seed) {
+    const out=new Float32Array(Math.ceil(def.duration*RATE));
+    for(let k=0;k<def.layers.length;k++){
+      const [amp,lo,hi,attack,decay,delay]=def.layers[k],rnd=generator(seed+k*831+19),n=band(lo,hi,rnd);
+      const first=Math.round(delay*RATE);
+      for(let i=first;i<out.length;i++){
+        const t=(i-first)/RATE, u=Math.max(0,t-attack);
+        let env=Math.min(1,t/Math.max(.0001,attack))*Math.exp(-u/decay);
+        env*=Math.min(1,(out.length-i)/(RATE*.037)); // smooth tail
+        // Sparse tiny material-granule modulation, no pitched waveform.
+        if(lo>1000)env*=.76+.24*Math.abs(rnd());
+        out[i]+=amp*n()*env;
+      }
+    }
+    return normalize(out);
+  }
+  function bed(def,seed) {
+    const len=RATE*2,fade=Math.round(RATE*.10),out=new Float32Array(len),n=band(def[1],def[2],generator(seed));
+    const extras=new Float32Array(fade);
+    for(let i=0;i<len;i++)out[i]=n();
+    for(let i=0;i<fade;i++)extras[i]=n();
+    // Wrap the extra continuation into the first .1 s so the seam is quiet and continuous.
+    for(let i=0;i<fade;i++){const a=i/fade;out[i]=extras[i]*(1-a)+out[i]*a;}
+    return normalize(out,.8);
+  }
+  function install(profileName){
+    const cfg=profiles[profileName];
+    if(!cfg)throw new Error('Unknown ArtSFX profile '+profileName);
+    let ac=null,master=null,analyser=null,mute=false,disposed=false,loopNodes=[],voices=new Set(),maxVoices=0;
+    let banks={},seed=profileName==='hushenhuwei'?109287:234721, eventCounts={},lastTimes={},timer=null,chargeStarted=false,lastPressure=0;
+    let peak=0,rms=0,bootMs=0;
+    const supportsAudio=!!(window.AudioContext||window.webkitAudioContext);
+    const evt='art-sfx';
+    // Every gain change is ramped; no sudden pressure clicks.
+    function target(param,value,timeConstant=.045){
+      if(!ac)return;
+      param.cancelScheduledValues(ac.currentTime);
+      param.setTargetAtTime(value,ac.currentTime,timeConstant);
+    }
+    function asBuffer(array) {
+      const b=ac.createBuffer(1,array.length,RATE);
+      b.copyToChannel(array,0);return b;
+    }
+    function releaseBuffer(def,seed){
+      const mid=transient(def,seed),left=transient(def,seed+871),right=transient(def,seed+1733);
+      const b=ac.createBuffer(2,mid.length,RATE);
+      // Correlated center carries the impact and decorrelated material/air gives breadth.
+      for(let i=0;i<mid.length;i++){left[i]=.68*mid[i]+.45*left[i];right[i]=.68*mid[i]+.45*right[i];}
+      b.copyToChannel(left,0);b.copyToChannel(right,1);return b;
+    }
+    function connectPan(node,pan,to){
+      if(typeof ac.createStereoPanner==='function'){
+        const p=ac.createStereoPanner(); p.pan.value=clamp(pan,-1,1);node.connect(p);p.connect(to);return p;
+      }
+      node.connect(to);return null;
+    }
+    function unlock(){
+      if(disposed||!supportsAudio)return;
+      if(!ac){
+        const start=performance.now();
+        ac=new (window.AudioContext||window.webkitAudioContext)();
+        master=ac.createGain();master.gain.value=mute?0:.75;
+        const comp=ac.createDynamicsCompressor();
+        comp.threshold.value=-18;comp.knee.value=9;comp.ratio.value=3.5;comp.attack.value=.006;comp.release.value=.16;
+        analyser=ac.createAnalyser();analyser.fftSize=1024;master.connect(comp);comp.connect(analyser);analyser.connect(ac.destination);
+        for(const type of ['touch','begin','release','settle','reset','motion']){
+          const k=seed+17*type.charCodeAt(0);
+          banks[type]=[k,k+1833].map(n=>type==='release'?releaseBuffer(cfg[type],n):asBuffer(transient(cfg[type],n)));
+        }
+        loopNodes=[cfg.bed.gentle,cfg.bed.strong].map((d,i)=>{
+          const src=ac.createBufferSource();src.buffer=asBuffer(bed(d,seed+1807*(i+1)));src.loop=true;
+          const gain=ac.createGain();gain.gain.value=0;src.connect(gain);const pan=connectPan(gain,0,master);
+          src.start();return {src,gain,pan};
+        });
+        bootMs=performance.now()-start;
+      }
+      if(ac.state==='suspended'||ac.state==='interrupted')ac.resume().catch(()=>{});
+    }
+    function fadeBed(speed=.07){
+      clearTimeout(timer);timer=null;chargeStarted=false;lastPressure=0;
+      loopNodes.forEach(n=>target(n.gain.gain,0,speed));
+    }
+    function pressure(strength,pan){
+      if(!ac||mute||disposed||document.hidden)return;
+      chargeStarted=true;lastPressure=strength;
+      const lo=cfg.bed.gain*(.10+.58*strength)*(1-.50*strength);
+      const hi=cfg.bed.gain*(.10+strength*strength*.88);
+      loopNodes.forEach((n,i)=>{
+        target(n.gain.gain,i?hi:lo,.065);
+        if(n.pan)target(n.pan.pan,pan*(i?.49:.24),.085);
+      });
+      clearTimeout(timer);timer=setTimeout(()=>fadeBed(.075),TIMEOUT*1000);
+    }
+    function play(type,strength,pan,y){
+      if(!ac||mute||disposed||document.hidden||strength<=.005)return;
+      const def=cfg[type],now=ac.currentTime;
+      if(!def||voices.size>=MAX_VOICES||(lastTimes[type]!==undefined&&now-lastTimes[type]<def.cooldown))return;
+      lastTimes[type]=now;
+      const src=ac.createBufferSource(),gain=ac.createGain();
+      const turn=(eventCounts[type]||0)&1;
+      src.buffer=banks[type][turn];
+      src.playbackRate.value=1+(turn?.035:-.025)+.06*(strength-.5);
+      gain.gain.value=def.gain*Math.pow(strength,.63)*(.88+.12*y);
+      src.connect(gain);const p=connectPan(gain,pan*(type==='release'?.29:.73),master);
+      // Short non-pitched event tails; source is freed when playback ends.
+      const v={src,gain,p};voices.add(v);maxVoices=Math.max(maxVoices,voices.size);
+      src.onended=()=>{voices.delete(v);try{src.disconnect();gain.disconnect();if(p)p.disconnect();}catch{}};
+      src.start();eventCounts[type]=(eventCounts[type]||0)+1;
+    }
+    function receive(e) {
+      if(!ac||disposed||mute||document.hidden||!e.detail||typeof e.detail.type!=='string')return;
+      const {type}=e.detail,s=clamp(finite(e.detail.strength,.6)),x=clamp(finite(e.detail.x,.5)),y=clamp(finite(e.detail.y,.5)),pan=x*2-1;
+      switch(type){
+        case 'touch':case 'motion':case 'hoof':play(type==='hoof'?'motion':type,s,pan,y);break;
+        case 'begin':play(type,s,pan,y);pressure(s*.4,pan);break;
+        case 'charge':pressure(s,pan);eventCounts.charge=(eventCounts.charge||0)+1;break;
+        case 'release':fadeBed(.045);play(type,s,pan,y);break;
+        case 'settle':fadeBed(.07);play(type,s,pan,y);break;
+        case 'reset':fadeBed(.035);play(type,s,pan,y);break;
+      }
+    }
+    function setMuted(value){
+      mute=!!value;
+      if(ac){if(mute){fadeBed(.028);voices.forEach(v=>{target(v.gain.gain,0,.012);try{v.src.stop(ac.currentTime+.075);}catch{}});}
+       else lastTimes={};
+       target(master.gain,mute?0:.75,.022);
+      }
+      window.dispatchEvent(new CustomEvent('art-sfx-mute',{detail:{muted:mute,profile:profileName}}));
+      return mute;
+    }
+    function gesture(e){if(e.isTrusted)unlock()}
+    function key(e){
+      if(e.repeat||e.ctrlKey||e.metaKey||e.altKey||/^(INPUT|TEXTAREA|SELECT)$/i.test(e.target?.tagName)||e.target?.isContentEditable)return;
+      if(e.key?.toLowerCase()==='m'){if(e.isTrusted)unlock();setMuted(!mute);}
+      else if(e.isTrusted)unlock();
+    }
+    function visibility(){
+      if(!ac)return;
+      if(document.hidden){fadeBed(.045);target(master.gain,0,.025);}
+      else target(master.gain,mute?0:.75,.05);
+    }
+    window.addEventListener(evt,receive);
+    window.addEventListener('pointerdown',gesture,{capture:true,passive:true});
+    window.addEventListener('pointerup',gesture,{capture:true,passive:true});
+    window.addEventListener('touchend',gesture,{capture:true,passive:true});
+    window.addEventListener('keydown',key,{capture:true});
+    document.addEventListener('visibilitychange',visibility);
+    const sample=new Float32Array(1024);
+    return {
+      setMuted,
+      probe(){
+        peak=0;rms=0;
+        if(analyser&&!disposed){analyser.getFloatTimeDomainData(sample);for(const x of sample){peak=Math.max(peak,Math.abs(x));rms+=x*x;}rms=Math.sqrt(rms/sample.length);}
+        return {profile:profileName,state:disposed?'disposed':ac?ac.state:'not-created',muted:mute,peak,rms,voices:voices.size,maxVoices,chargeStarted,lastPressure,events:{...eventCounts},bootMs};
+      },
+      dispose(){
+        if(disposed)return;disposed=true;
+        clearTimeout(timer);window.removeEventListener(evt,receive);
+        window.removeEventListener('pointerdown',gesture,true);window.removeEventListener('pointerup',gesture,true);window.removeEventListener('touchend',gesture,true);window.removeEventListener('keydown',key,true);
+        document.removeEventListener('visibilitychange',visibility);
+        if(ac){loopNodes.forEach(v=>{try{v.src.stop();}catch{}});voices.forEach(v=>{try{v.src.stop();}catch{}});voices.clear();ac.close().catch(()=>{});}
+      }
+    };
+  }
+  window.ArtSFX=Object.freeze({install});
+})();
+
+window.artSound=ArtSFX.install('dananbusidehaizi');
+(()=>{
+ const b=document.getElementById('art-audio-toggle');
+ function sync(muted){b.setAttribute('aria-pressed',String(muted));b.setAttribute('aria-label',muted?'开启音效':'关闭音效');b.title=(muted?'开启音效':'关闭音效')+' (M)';}
+ b.addEventListener('click',()=>window.artSound.setMuted(!window.artSound.probe().muted));
+ for(const type of ['keydown','keyup'])b.addEventListener(type,e=>{if(e.code==='Space'||e.code==='Enter')e.stopPropagation();});
+ window.addEventListener('art-sfx-mute',e=>sync(e.detail.muted));
+})();
+</script>
+<script>
+(() => {
+'use strict';
+
+const canvas=document.getElementById('art');
+const gl=canvas.getContext('webgl2',{
+  alpha:false,antialias:false,depth:false,stencil:false,
+  premultipliedAlpha:false,powerPreference:'high-performance',
+  preserveDrawingBuffer:false
+});
+if(!gl){
+  canvas.replaceWith(document.createTextNode('此作品需要启用 WebGL 2。'));
+  return;
+}
+
+const sat=x=>Math.max(0,Math.min(1,x));
+const mix=(a,b,t)=>a+(b-a)*t;
+const ease=x=>{x=sat(x);return x*x*(3-2*x)};
+const rng=s=>()=>((s=(Math.imul(s,1664525)+1013904223)>>>0)/4294967296);
+const now=()=>performance.now()*.001;
+const reduced=matchMedia('(prefers-reduced-motion: reduce)');
+const V=[1,1,1,1], S=[0,0,0,1], B=[0,.75,.077,0], W=[0,0,0,0];
+const pulse=new Float32Array(12),tap=new Float32Array(20);
+
+/* 世界坐标以画高为单位；离屏光场与主画面共享同一投影。 */
+const common=`#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision highp sampler3D;
+
+uniform vec4 V,S,B,W;
+uniform vec4 tap[5];
+uniform vec2 pulse[6];
+uniform sampler3D N;
+uniform sampler2D L,C,D;
+
+#define A V.z
+#define P V.w
+#define T S.x
+#define Q S.y
+#define K S.z
+#define M B.w
+
+const vec3 ink=vec3(.063,.082,.129);
+const vec3 plum=vec3(.188,.149,.216);
+const vec3 rust=vec3(.659,.176,.247);
+const vec3 gold=vec3(.914,.588,.263);
+
+float sq(float x){return x*x;}
+float cover(float d,float w){return 1.-smoothstep(-w,w,d);}
+float nv(vec3 p){return textureLod(N,p,0.).r;}
+float hash(vec2 p){
+  vec3 a=fract(p.xyx*.1031);
+  a+=dot(a,a.yzx+33.33);
+  return fract((a.x+a.y)*a.z);
+}
+vec2 tc(vec2 p){return vec2(p.x/A+.5,1.-p.y);}
+vec2 world(vec2 u){return vec2((u.x-.5)*A,1.-u.y);}
+vec2 flame(){return B.xy+B.z*vec2(.308,-.761);}
+
+vec2 swell(vec2 p){
+  float r=length(p-flame());
+  vec2 w=vec2(0.);
+  for(int i=0;i<6;i++){
+    float d=r-pulse[i].x;
+    w+=pulse[i].y*vec2(exp(-368.*d*d),cover(d+.037,.093));
+  }
+  return min(w,vec2(1.12));
+}
+`;
+
+const corner=`
+vec2 corner(){
+  return vec2(float(gl_VertexID&1),float(gl_VertexID>>1));
+}
+`;
+
+const screenVS=`
+out vec2 uv;
+void main(){
+  uv=corner()*2.;
+  gl_Position=vec4(uv*2.-1.,0.,1.);
+}
+`;
+
+/* 每一段电弧是带圆端的解析距离场。MAX 合并交叠处，避免接头发亮。 */
+const arcVS=`
+layout(location=0) in vec4 a;
+layout(location=1) in vec4 b;
+flat out vec4 f;
+flat out float len;
+out vec2 q;
+void main(){
+  vec2 d=a.zw-a.xy;
+  len=max(length(d),.000001);
+  d/=len;
+  q=mix(vec2(-b.z),vec2(len+b.z,b.z),corner());
+  vec2 p=a.xy+q.x*d+q.y*vec2(-d.y,d.x);
+  f=b;
+  gl_Position=vec4(tc(p)*2.-1.,0.,1.);
+}
+`;
+
+const arcFS=`
+flat in vec4 f;
+flat in float len;
+in vec2 q;
+out vec4 color;
+void main(){
+  float d=length(q-vec2(clamp(q.x,0.,len),0.));
+  float w=max(P*.56,f.x*.00072);
+  float aa=max(P*.77,fwidth(d)*.67);
+  float core=cover(d-w,aa)+.19*exp(-d/(2.5*w));
+  float halo=sq(max(0.,1.-d/f.z))*min(1.,sqrt(f.x));
+  vec2 e=f.y*vec2(core,halo);
+  color=vec4(e*f.w,e*(1.-f.w));
+}
+`;
+
+/* 两个云系的体密度积分。电弧的实际辐照场决定散射与明暗方向。 */
+const vaporFS=`
+in vec2 uv;
+layout(location=0) out vec4 color;
+layout(location=1) out vec4 light;
+
+vec2 spill(float r){
+  float z=log2(V.y*r);
+  vec2 u=.39*r*vec2(1./A,1.);
+  vec2 v=u*vec2(-1.,1.);
+  return .25*(
+    textureLod(L,uv+u,z).ga+
+    textureLod(L,uv-u,z).ga+
+    textureLod(L,uv+v,z).ga+
+    textureLod(L,uv-v,z).ga
+  );
+}
+
+void main(){
+  vec2 p=world(uv);
+  vec2 d=p-vec2(.008*A,.632)-W.zw*.13;
+  vec2 a=vec2(d.x*mix(1.55,1.045,M)/A+.105*d.y,d.y);
+  float r=length(a);
+  float opening=exp(-6.*r*r);
+  float ash=nv(vec3(d*vec2(1.32,3.2)+vec2(T*.013,0.),T*.011))-.5;
+  vec2 wake=swell(p+ash*.027);
+  vec2 flash=min(vec2(1.),spill(.032)*1.05+spill(.098)*2.65+spill(.199)*1.81);
+  float e=flash.x+flash.y;
+  // Stable broad irradiance gradient rather than discontinuous derivative quads
+  // on the low-resolution volume pass. The actual lightning stays full-resolution.
+  vec2 dx=vec2(.012/A,0.),dy=vec2(0.,.012);
+  float dl=log2(max(1.,V.y*.047));
+  vec2 g=vec2(
+    dot(textureLod(L,uv+dx,dl).ga-textureLod(L,uv-dx,dl).ga,vec2(1.)),
+    dot(textureLod(L,uv-dy,dl).ga-textureLod(L,uv+dy,dl).ga,vec2(1.))
+  );
+  vec2 broad=normalize(vec2(-a.x,.24-a.y)+vec2(.003,.001));
+  vec2 dir=normalize(g*10.+broad*.42);
+  vec2 aim=(p-flame())*vec2(1.53,1.);
+
+  vec3 air=mix(plum*.83,vec3(.365,.31,.389),smoothstep(.12,.665,p.y));
+  air+=vec3(.197,.141,.082)*sq(opening);
+  air+=vec3(.229,.181,.105)*exp(-34.*dot(aim,aim));
+  air+=vec3(.22,.17,.144)*ash+rust*(.52*e);
+  air+=gold*(wake.x*.19+wake.y*.069+Q*.055*opening);
+
+  vec2 v=d-normalize(d+vec2(.000001))*(.105*wake.y+.045*wake.x);
+  v.x*=1.+.52*M;
+  v+=vec2(-v.y,v.x)*(.22*sin(6.25*r-.11*T)+.17*ash+.10*W.x);
+  float base=min(.20,(r-.367)*1.49)-max(0.,p.y-.51)*1.37;
+  base+=.030*sin(a.x*5.4+a.y*2.7)+.021*sin(a.x*11.1-a.y*6.4);
+  base+=.044*sin(a.x*9.+.12*T)+.031*Q-.336*wake.y;
+
+  vec3 sum=vec3(0.);
+  float tr=1.;
+  float nearTr=0.,farTr=0.;
+  // Continuous deterministic stratum offset; no coarse per-texel stochastic jitter.
+  float j=.46+.08*nv(vec3(p*1.7,.19+T*.009));
+  vec3 sun=normalize(vec3(-a,.28));
+
+  for(int i=0;i<24;i++){
+    float z=(float(i)+j)/24.;
+    if(i==4)nearTr=tr;
+    if(i==10)farTr=tr;
+    vec2 x=v*(.79+z*.68)-W.zw*(.87-z);
+    x+=(.066*W.xy+vec2(T*.012,0.))*(1.-.45*z);
+    x+=vec2(.032*sin(z*8.+T*.09),.019*cos(z*12.+T*.067));
+    vec3 b=vec3(x,.7+.94*z+.009*T);
+
+    float height=nv(b)+.29*(nv(b.zxy*2.82+vec3(.02*T,.25,.52))-.5);
+    float band=min(1.25*abs(z-.316),abs(z-.761));
+    float rho=height-.5+base-.361*smoothstep(.10,.332,band);
+    rho-=.44*cover(z-.086,.086);
+
+    if(rho>0.){
+      float thin=exp(-4.48*rho);
+      float s=clamp(.32+3.84*(height-nv(b+sun*.098))-.78*rho,0.,1.);
+      float l=flash.x/(1.+sq(6.*(z-.195)))+
+              flash.y/(1.+sq(5.*(z-.452)));
+      vec3 n=normalize(vec3(dir,.48-z*1.68));
+      float k=clamp(.37+3.71*(height-nv(b+.072*n))-.84*rho,0.,1.);
+
+      vec3 c=ink*.65+plum*(.13+.32*z);
+      c+=vec3(.39,.34,.386)*s*(.32+.68*opening)*(.45+.68*thin);
+      c+=vec3(.305,.178,.119)*opening*thin*(.38+.52*s);
+      float colorTravel=.5+.5*sin(p.x*11.5-p.y*7.3+T*1.08+.6*sin(p.x*8.+T*.43));
+      vec3 scatter=mix(rust*vec3(1.15,.72,.6),gold*vec3(.76,.40,.29),smoothstep(.22,.80,colorTravel)*.55);
+      c+=scatter*l*(.21+.39*thin+1.09*k);
+      c+=gold*(.24*l*l*k+wake.x*(.073+.24*s));
+
+      float opacity=1.-exp(-4.015*rho);
+      sum+=tr*opacity*c;
+      tr*=1.-opacity;
+      if(tr<.009)break;
+    }
+  }
+  color=vec4(sum+tr*air,tr);
+  light=vec4(nearTr,farTr,flash);
+}
+`;
+
+/* 原生绘图缓冲里的细雾、亚像素电芯和两层遮挡。 */
+const skyFS=`
+in vec2 uv;
+out vec4 color;
+
+vec3 plasma(vec2 b,float heat){
+  float c=b.x,h=b.y;
+  float core=smoothstep(.28,.96,c);
+  // Hot gold travels inside the scarlet discharge, never across the whole frame.
+  vec3 ember=mix(vec3(1.0,.071,.067),vec3(1.0,.49,.112),heat*.72+core*.28);
+  vec3 halo=mix(vec3(.63,.060,.042),vec3(.78,.24,.057),heat*.68);
+  return ember*c*.97+vec3(.13,.42,.19)*core*core+halo*h*(.33+.57*h);
+}
+
+void main(){
+  vec2 p=world(uv)-W.zw*.54+vec2(T*.009,0.);
+  vec2 dust=vec2(
+    nv(vec3(p*3.8,.024*T)),
+    nv(vec3(p.yx*8.3,T*.036))
+  )-.5;
+  vec2 u=uv+dust*.006*vec2(1./A,1.);
+  vec4 bg=texture(C,u);
+  vec2 tr=texture(D,u).xy;
+  vec4 a=textureLod(L,uv,0.);
+  vec3 c=bg.rgb*(1.+(.19*dust.y+.095*dust.x)*(1.-bg.a*.65));
+  c*=1.-.36*smoothstep(.32,.724,length(uv-.5));
+  float travel=.5+.5*sin(uv.x*15.-uv.y*7.3+T*1.08+.6*sin(uv.x*9.+T*.43));
+  float hot=smoothstep(.19,.78,travel);
+  float farHot=.32+.50*smoothstep(.2,.8,.5+.5*sin(uv.x*10.+uv.y*6.-T*.72));
+  c+=plasma(a.xy,hot)*(.42+.58*tr.x);
+  c+=plasma(a.zw,farHot)*(.126+.774*tr.y);
+  // Keep the final sky free of display-pixel grain; volume still retains cloud texture.
+  color=vec4(min(c,vec3(1.,.935,.755)),1.);
+}
+`;
+
+/* 外城、内城、塔楼：独立深度与局部石材坐标。 */
+const cityVS=`
+layout(location=0) in vec4 a;
+layout(location=1) in vec4 b;
+out vec2 pos;
+out vec2 q;
+flat out vec4 t;
+flat out vec4 m;
+void main(){
+  t=a;
+  m=b;
+  t.z*=mix(clamp(A*.59,.75,1.15),.57,M);
+  vec2 c=vec2((a.x-.5)*A,a.y)+W.zw*m.x;
+  vec2 h=corner();
+  if(m.y>.5){
+    q=vec2(h.x*a.w*(.6*A+.08),mix(-.28,1.-c.y,h.y));
+  }else{
+    q=vec2((h.x-.5)*2.98*t.z,mix(-.005,1.-c.y,h.y));
+  }
+  pos=c+q;
+  gl_Position=vec4(tc(pos)*2.-1.,0.,1.);
+}
+`;
+
+const cityFS=`
+in vec2 pos;
+in vec2 q;
+flat in vec4 t;
+flat in vec4 m;
+out vec4 color;
+
+float batt(float x,float y){
+  return max(-y,min(.22-y,.108-abs(mod(x+.24,.48)-.24)));
+}
+float irradiance(vec2 u){
+  return dot(textureLod(D,u,0.).zw,vec2(.45+.62*m.x,1.-.68*m.x));
+}
+
+void main(){
+  float r=t.z,aa=P/r,z=m.x;
+  float x=q.x/r,y=q.y/r;
+  float d,nx,up=0.,facet=1.,slit=0.;
+
+  if(m.y>.5){
+    float u=x*t.w;
+    y+=min(.222/r,u*(.195+.25*z));
+    float arch=mod(u,2.86)-1.43;
+    d=max(max(-u,batt(u,y)),.92-length(vec2(arch,min(y-2.08,0.))));
+    nx=-.35*t.w+sign(arch)*cover(abs(abs(arch)-1.12)-.087,aa)*.41;
+    up=cover(abs(y-.41)-.054,aa);
+    facet=.785+.19*smoothstep(.83,1.03,abs(arch));
+  }else{
+    y-=t.w/r;
+    if(t.w>0.&&y<0.){
+      float a=max(0.,(q.y/t.w-.122)/.878);
+      float width=.027+1.27*pow(a,1.39);
+      width+=.056*cover(abs(a-.948)-.018,aa*.2);
+      d=max(-q.y/r,abs(x)-width);
+      nx=clamp(x/width,-1.,1.);
+      up=.34+cover(abs(a-.943)-.019,aa*.29);
+      facet=.54+.36*abs(nx)+.145*floor(nx*3.)/3.;
+      float seam=abs(mod(nx+.18,.36)-.18);
+      facet+=.11*cover(seam-.018,aa/max(width,.1));
+    }else{
+      float band=cover(abs(y-.81)-.057,aa)+cover(abs(y-2.21)-.039,aa);
+      float width=1.+clamp(.047*(y-1.),0.,.22);
+      width+=.135*cover(y-.70,.09)+.095*band;
+      d=max(abs(x)-width,t.w>0. ? -y-.03 : batt(x,y));
+      nx=x/width;
+      float col=abs(mod(x+.226,.452)-.226);
+      slit=cover(max(col-.052,min(abs(y-.385)-.17,abs(y-1.56)-.344)+.62*col),aa);
+      up=band+.64*cover(abs(y-.058)-.051,aa);
+      facet=.88+.114*floor(nx*3.)+.13*cover(col-.16,aa);
+    }
+  }
+  float alpha=cover(d,aa*.72);
+  if(alpha<.002)discard;
+
+  float wet=nv(vec3(q*vec2(15.,6.),m.z));
+  float ash=nv(vec3(pos*vec2(1.33,4.)+vec2(T*.01,0.),m.x))-.5;
+  vec2 u=tc(pos);
+  float masonry=hash(floor(vec2(x*5.+floor(y*12.)*.5,y*12.)))-.5;
+  float edge=cover(-d-.026,aa);
+  float side=max(0.,-sign(pos.x)*nx);
+  float lam=irradiance(u);
+  float reflected=max(0.,irradiance(u+vec2(nx/A,.48+up)*.046)-.56*lam);
+  float v=(.20+up*.44+edge*.94)*lam+reflected*(.34+.43*abs(nx));
+  float warm=exp(-6.3*length(pos-flame()));
+
+  vec3 stone=ink*(1.01-.54*z)*facet;
+  stone+=vec3(.14,.105,.087)*(.17*side+.23*up+.35*edge)*(1.-.6*z);
+  stone+=mix(rust,gold,.28)*v*(.61+.63*wet);
+  stone+=gold*warm*(.09+.27*Q+.34*K)*(.15+side+edge);
+  stone*=(.87+.21*wet+.21*masonry*smoothstep(7.,27.,1./aa))*(1.-.86*slit);
+  float haze=clamp(.613-.695*z+(.42-.17*z)*smoothstep(.48,.896,pos.y+.255*ash),.016,.916);
+  vec3 c=mix(stone,textureLod(C,u,0.).rgb*.94,haze);
+  color=vec4(c*alpha,alpha);
+}
+`;
+
+/* 湿石断台、接触阴影、迎风的衣摆、少年和掌心微光。 */
+const foregroundFS=`
+in vec2 uv;
+out vec4 color;
+
+float stick(vec2 p,vec2 a,vec2 b,float r1,float r2){
+  vec2 v=b-a;
+  float t=clamp(dot(p-a,v)/dot(v,v),0.,1.);
+  return length(p-a-v*t)-mix(r1,r2,t);
+}
+
+void main(){
+  vec2 p=world(uv),g=p-B.xy;
+  float ax=abs(g.x);
+  color=vec4(0.);
+
+  if(g.y>-.061){
+    float rough=nv(vec3(g.x*3.4,1.71,3.5))-.5;
+    rough+=.34*(nv(vec3(g.x*17.,.73,4.6))-.5);
+    float chips=nv(vec3(g.x*39.,.7,6.37))-.5;
+    float h=-.003+smoothstep(.043,.147,ax)*(.069*rough+.012*chips);
+    h+=min(.139,max(0.,ax-.069)*.246);
+    h+=.009*sin(11.*g.x)*smoothstep(.071,.24,ax);
+    float a=cover(h-g.y,P);
+    if(a>0.){
+      float z=max(0.,g.y);
+      vec2 u=vec2(3.1*g.x,-.97)/(z+.138);
+      float grit=nv(vec3(u*vec2(.94,2.6),.69));
+      u+=.11*vec2(grit,nv(vec3(u*1.25,.85)));
+      u.x+=floor(u.y)*.52+hash(vec2(floor(u.y),4.));
+      vec2 f=abs(fract(u)-.5);
+      float ridge=.5-max(f.x,f.y);
+      float tileAA=clamp(fwidth(ridge)*.85,.002,.12);
+      float slab=smoothstep(.012-tileAA,.038+tileAA,ridge);
+      float wet=smoothstep(.4,.73,grit+.16*cover(abs(ridge-.041)-.011,.012));
+      float d=abs(g.x-.019+(grit-.5)*.129);
+      float streak=exp(-d/(.021+.26*z)-z*5.);
+      streak*=smoothstep(.002,.021+.08*z,abs(g.x+.28*z))*(.13+.63*wet);
+      vec3 c=ink*(.23+.4*slab*(1.-z*2.32))*(.62+.56*grit);
+      c+=gold*streak*(.49+.64*Q+.69*K)*slab;
+      c+=(plum+rust*.55)*(.35+.64*wet)*exp(-abs(h-g.y)*302.);
+      float skyLight=dot(textureLod(D,uv,0.).zw,vec2(.85,.39));
+      c+=rust*skyLight*wet*.28*slab;
+      c*=1.-.52*exp(-sq(g.x/.034)-sq(g.y/.012));
+      color=vec4(c*a,a);
+    }
+  }
+
+  vec2 q=g*vec2(1.,-1.)/B.z;
+  vec2 m=p-flame();
+  float r=length(m);
+  vec2 shield=g+vec2(-.006,.035);
+  float radius=length(shield);
+  float rim=abs(radius-(.058+.026*Q+.019*K+.0012*sin(2.7*T+g.x*97.)));
+  float shell=exp(-rim/.0021)*clamp((shield.x-.8*shield.y)/max(radius,.001)-.45,0.,1.);
+  color.rgb+=gold*(.108+.25*Q+.25*K)*(exp(-r/(.045+.04*Q))+.57*shell);
+
+  if(abs(q.x)<1.18&&abs(q.y-.5)<.71){
+    float aa=P/B.z;
+    float y=q.y,x=q.x-.03*y;
+    vec2 a=vec2(abs(x),y);
+    float d=stick(a,vec2(.067,.474),vec2(.12,.044),.059,.032);
+    d=min(d,stick(a,vec2(.107,.04),vec2(.16,.026),.036,.024));
+
+    float h=clamp(.745-y,0.,.427)*2.34;
+    float fl=.095+.055*sin(T*2.91+x*4.)-.046*W.x+.084*K;
+    float jacket=max(abs(x+h*fl*.56)-.096-.092*h,
+                     max(y-.772,.336-y+.025*sin(x*14.+T*3.)));
+    d=min(d,jacket);
+    d=min(d,stick(q,vec2(-.053,.705),vec2(-.20,.45),.056,.031));
+    d=min(d,stick(q,vec2(.09,.70),vec2(.184,.596),.056,.035));
+    d=min(d,stick(q,vec2(.183,.594),vec2(.293,.674),.04,.028));
+    d=min(d,stick(q,vec2(.027,.736),vec2(.036,.861),.055,.057));
+
+    float crown=length((q-vec2(.033,.89))*vec2(1.,.92))-.098;
+    crown+=.006*sin(x*114.+y*18.)+.039*(nv(vec3(q*6.,.4+T*.15))-.5);
+    d=min(d,crown);
+    d=min(d,stick(q,vec2(.093,.887),vec2(.139,.868),.028,.011));
+
+    float s=.044-q.x;
+    float scarf=max(abs(y-.772+.077*s-.135*s*sin(12.*s-T*3.53))-(.034-.021*s),
+                    max(s-.721+W.x*.095,-s-.055));
+    d=min(d,scarf);
+
+    float facing=clamp(.31+(.86*dFdx(d)+.69*dFdy(d))/max(aa,length(vec2(dFdx(d),dFdy(d)))),0.,1.);
+    float line=facing*smoothstep(-.026-aa*.24,0.,d);
+    vec3 c=mix(ink*.34,rust*.71,cover(scarf,aa*.57));
+    c+=plum*.15*h*sq(sin(34.*x+2.*y));
+    c+=gold*line*.794;
+    color=mix(color,vec4(c,1.),cover(d,aa*.71));
+  }
+
+  float core=.00235+.0018*Q+.00185*K+.00025*sin(3.*T);
+  color.rgb+=gold*(.63*exp(-r/(core*3.38))+
+             .17*exp(-(abs(m.x)*4.+abs(m.y)*.43)/core));
+  color=mix(color,vec4(1.,.953,.788,1.),cover(r-core,P*.84));
+}
+`;
+
+const dustVS=`
+out vec2 v;
+flat out vec2 e;
+void main(){
+  int i=gl_InstanceID;
+  vec2 p;
+  v=corner()*2.-1.;
+  if(i<5){
+    vec4 a=tap[i];
+    v*=a.z+.012;
+    p=vec2((a.x-.5)*A,a.y)+v;
+    e=a.zw;
+  }else{
+    float h=float(i);
+    float u=hash(vec2(h,2.));
+    float w=hash(vec2(h,8.));
+    float age=fract(T*(.046+.124*w)+hash(vec2(h,5.)));
+    p=B.xy+vec2((u-.5)*A*.94-.136*age,.136-age*(.27+.431*w));
+    p.x+=.031*sin(7.*age+h)+.17*W.x*age;
+    p.y+=.021*cos(9.*age-h)+.048*W.y*age;
+    p+=W.zw*(1.7*w-.55);
+    vec2 d=p-flame();
+    vec2 shock=swell(p);
+    p+=normalize(d+vec2(.00001))*(.037*shock.x+.066*shock.y);
+    p-=d*Q*.23;
+    float r=max(P*.91,(.00043+.0017*w*w)*(1.+.58*Q));
+    p+=r*vec2(v.x+v.y*(W.x-.62),v.y*(1.+w));
+    e=vec2(-1.,(.29+.49*w)*sin(3.14159*age)*(.68+.32*cos(h+T*1.37)));
+  }
+  gl_Position=vec4(tc(p)*2.-1.,0.,1.);
+}
+`;
+
+const dustFS=`
+in vec2 v;
+flat in vec2 e;
+out vec4 color;
+void main(){
+  float r=length(v);
+  vec3 c;
+  if(e.x>=0.){
+    float w=max(.00078,P);
+    float ring=exp(-sq((r-e.x)/(1.23*w)));
+    ring+=.22*exp(-sq((r-.72*e.x)/(1.6*w)));
+    c=vec3(1.,.66,.31)*e.y*(.65*ring+.28*exp(-r/.009));
+  }else{
+    c=vec3(1.,.462,.15)*e.y*exp(-4.2*r*r);
+  }
+  color=vec4(c,0.);
+}
+`;
+
+/* GPU 资源。 */
+function program(v,f){
+  const p=gl.createProgram();
+  for(const [kind,src] of [[gl.VERTEX_SHADER,corner+v],[gl.FRAGMENT_SHADER,f]]){
+    const s=gl.createShader(kind);
+    gl.shaderSource(s,common+src);
+    gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)){
+      throw new Error(gl.getShaderInfoLog(s));
+    }
+    gl.attachShader(p,s);
+    gl.deleteShader(s);
+  }
+  gl.linkProgram(p);
+  if(!gl.getProgramParameter(p,gl.LINK_STATUS)){
+    throw new Error(gl.getProgramInfoLog(p));
+  }
+  gl.useProgram(p);
+  const loc=n=>gl.getUniformLocation(p,n);
+  ['N','L','C','D'].forEach((name,i)=>gl.uniform1i(loc(name),i));
+  const u=['V','S','B','W','pulse[0]','tap[0]'].map(loc);
+  return ()=>{
+    gl.useProgram(p);
+    gl.uniform4fv(u[0],V);
+    gl.uniform4fv(u[1],S);
+    gl.uniform4fv(u[2],B);
+    gl.uniform4fv(u[3],W);
+    gl.uniform2fv(u[4],pulse);
+    gl.uniform4fv(u[5],tap);
+  };
+}
+
+/* 周期三维密度库：五个空间频段，运行时沿三维射线采样。 */
+let densityBytes=null;
+function makeDensity(){
+  const n=128;
+  if(!densityBytes){
+    const data=new Float32Array(n*n*n);
+    const random=rng(871239);
+    for(let k=4,amp=.598;k<=64;k*=2,amp*=.554){
+      const lattice=Float32Array.from({length:k*k*k},()=>random()-.5);
+      const plane=new Float32Array(k*k),row=new Float32Array(k);
+      const slice=(src,dst,i)=>{
+        const x=i*k/n,j=x|0,t=ease(x-j),size=dst.length;
+        let a=j*size,b=((j+1)%k)*size;
+        for(let l=0;l<size;l++)dst[l]=mix(src[a+l],src[b+l],t);
+      };
+      let index=0;
+      for(let z=0;z<n;z++){
+        slice(lattice,plane,z);
+        for(let y=0;y<n;y++){
+          slice(plane,row,y);
+          for(let x=0;x<n;x++){
+            const u=x*k/n,j=u|0;
+            data[index++]+=amp*mix(row[j],row[(j+1)%k],ease(u-j));
+          }
+        }
+      }
+    }
+    densityBytes=new Uint8Array(data.length);
+    for(let i=0;i<data.length;i++)densityBytes[i]=Math.round(255*sat(.5+data[i]));
+  }
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_3D,gl.createTexture());
+  gl.texImage3D(gl.TEXTURE_3D,0,gl.R8,n,n,n,0,gl.RED,gl.UNSIGNED_BYTE,densityBytes);
+  gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_3D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  for(const k of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T,gl.TEXTURE_WRAP_R]){
+    gl.texParameteri(gl.TEXTURE_3D,k,gl.REPEAT);
+  }
+}
+
+function target(w,h,unit,count,mips=false){
+  const f=gl.createFramebuffer(),textures=[];
+  gl.bindFramebuffer(gl.FRAMEBUFFER,f);
+  const levels=mips?1+Math.floor(Math.log2(Math.max(w,h))):1;
+  for(let i=0;i<count;i++){
+    const t=gl.createTexture();
+    textures.push(t);
+    gl.activeTexture(gl.TEXTURE0+unit+i);
+    gl.bindTexture(gl.TEXTURE_2D,t);
+    gl.texStorage2D(gl.TEXTURE_2D,levels,gl.RGBA8,w,h);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,mips?gl.LINEAR_MIPMAP_LINEAR:gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0+i,gl.TEXTURE_2D,t,0);
+  }
+  gl.drawBuffers(textures.map((_,i)=>gl.COLOR_ATTACHMENT0+i));
+  if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){
+    throw new Error('无法创建渲染缓冲');
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+  return {
+    f,w,h,textures,
+    dispose(){
+      textures.forEach(t=>gl.deleteTexture(t));
+      gl.deleteFramebuffer(f);
+    }
+  };
+}
+
+function batch(capacity){
+  const vao=gl.createVertexArray(),buffer=gl.createBuffer();
+  let count=0;
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+  gl.bufferData(gl.ARRAY_BUFFER,capacity*32,gl.DYNAMIC_DRAW);
+  for(let i=0;i<2;i++){
+    gl.enableVertexAttribArray(i);
+    gl.vertexAttribPointer(i,4,gl.FLOAT,false,32,i*16);
+    gl.vertexAttribDivisor(i,1);
+  }
+  gl.bindVertexArray(null);
+  return {
+    set(data,n=data.length){
+      gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER,0,data,0,n);
+      count=n/8;
+    },
+    draw(){
+      gl.bindVertexArray(vao);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,count);
+      gl.bindVertexArray(null);
+    }
+  };
+}
+
+let useArc,useVapor,useSky,useCity,useGround,useDust;
+let lines,buildings,lightBuffer,cloudBuffer;
+
+function buildCity(){
+  const mobile=B[3],random=rng(93527),list=[];
+  const put=(x,y,r,roof,z,wall=0)=>list.push(x,y,r,roof,z,wall,random()*17,0);
+  const sides=[-1,1];
+
+  for(const s of sides){
+    const edge=mobile?.119:.069;
+    put(.5+s*edge,.727,.017,s,.125,1);
+    for(let i=0;i<22;i++){
+      const x=edge+.018+random()*.429;
+      const roof=random()<.67?.027+.063*random():0;
+      put(.5+s*x,.714-.31*(x-edge)-random()*.049-roof,
+          .007+.014*random(),roof,.15+.10*random());
+    }
+  }
+
+  for(const s of sides)put(.5+s*(mobile?.193:.136),.684,.029,s,.35,1);
+  const middle=mobile?[
+    [.302,.618,.024,0],[.232,.548,.031,.087],
+    [.709,.589,.029,.071],[.786,.515,.034,.09],
+    [.136,.487,.037,.12],[.846,.476,.035,0]
+  ]:[
+    [.374,.552,.016,.076],[.337,.588,.026,0],
+    [.286,.459,.032,.109],[.218,.468,.021,.118],
+    [.611,.599,.017,.074],[.659,.521,.022,.082],
+    [.728,.469,.036,0],[.777,.382,.029,.126]
+  ];
+  middle.forEach(a=>put(...a,.42));
+
+  for(const s of sides)put(.5+s*(mobile?.278:.235),.672,.049,s,.60,1);
+
+  const large=mobile?[
+    [.16,.531,.039,0],[.807,.456,.031,.115],
+    [.066,.375,.058,.158],[.93,.31,.062,.183],
+    [.962,.511,.063,0],[-.014,.527,.074,0]
+  ]:[
+    [.237,.524,.043,0],[.17,.365,.027,.145],
+    [.126,.276,.054,.166],[.915,.218,.034,.177],
+    [.868,.29,.061,.191],[.815,.478,.047,0],
+    [.053,.368,.069,0],[.962,.396,.078,0]
+  ];
+  large.forEach(a=>put(...a,.75));
+
+  for(const s of sides)put(.5+s*(mobile?.385:.351),.623,.073,s,.90,1);
+  if(!mobile){
+    put(-.004,.219,.075,.216,.985);
+    put(1.019,.356,.082,.124,.97);
+  }
+  buildings.set(new Float32Array(list));
+}
+
+/* 四条不闭合的风暴路径，横竖幅分别编排。 */
+const routes=[
+  [
+    [.627,-.075,.554,.021,.486,.081,.423,.119,.353,.139,
+     .298,.198,.252,.231,.228,.317,.268,.393,.286,.459],
+    [1.055,.018,.91,.084,.824,.147,.747,.179,.75,.244,
+     .714,.314,.728,.37,.692,.434,.659,.521],
+    [-.06,.058,.046,.111,.111,.119,.188,.188,.171,.241,.126,.276],
+    [.683,-.07,.668,.045,.709,.10,.745,.173,.837,.205,.868,.29]
+  ],[
+    [.84,-.064,.665,.072,.441,.139,.326,.209,.17,.253,
+     .108,.349,.166,.421,.211,.473,.232,.548],
+    [1.095,.116,.909,.187,.807,.243,.835,.322,.783,.382,
+     .807,.441,.737,.503,.709,.589],
+    [-.05,.121,.082,.175,.144,.242,.087,.31,.066,.375],
+    [.567,-.069,.697,.067,.786,.15,.914,.243,.93,.31]
+  ]
+];
+
+const randomArc=rng(858013);
+const seeds=Float32Array.from({length:4096},()=>randomArc()*2-1);
+const live=new Float32Array(4096);
+const lineData=new Float32Array(8192*8);
+const paths=[new Float32Array(1600),new Float32Array(320),new Float32Array(160)];
+
+function electricity(){
+  const time=S[0],vertical=B[3],scale=vertical?.67:1;
+  let index=0;
+  for(let i=0;i<4096;i++){
+    live[i]=.63*seeds[i]+.54*Math.sin(time*(1.34+seeds[(i+5)&4095])+seeds[(i+3)&4095]*4.3);
+  }
+  const noise=(x,k)=>{
+    const j=Math.floor(x);
+    return mix(live[(j+k)&4095],live[(j+k+1)&4095],x-j);
+  };
+  const bend=(x,k)=>
+    noise(x*1.83,k)+.475*noise(x*4.79,k+87)+
+    .238*noise(x*10.8,k+142)+.127*noise(x*21.3,k+317);
+
+  function trace(a,level,key,width,power,front,dev){
+    const sections=a.length/2-1;
+    const n=sections*(level===0?22:level===1?12:7);
+    const row=paths[level];
+    function curve(j,t){
+      const x=a[Math.max(j-2,j&1)],y=a[j],z=a[j+2];
+      const w=a[Math.min(j+4,a.length-2+(j&1))];
+      return y+.5*t*(z-x+t*(2*x-5*y+4*z-w+t*(3*(y-z)+w-x)));
+    }
+    for(let i=0;i<=n;i++){
+      const f=i/n,u=f*sections,j=Math.min(sections-1,u|0),v=u-j;
+      const amp=dev*Math.min(1,10*f,10*(1-f));
+      let x=curve(j*2,v)+amp*bend(u,key);
+      let y=curve(j*2+1,v)+amp*bend(u,key+457);
+      if(level===0){
+        const dx=x-B[0]-.308*B[2],dy=y-B[1]+.761*B[2];
+        const dist=Math.max(.025,Math.hypot(dx,dy));
+        let push=0;
+        for(let h=0;h<12;h+=2){
+          const d=dist-pulse[h];
+          push+=pulse[h+1]*(.083*Math.exp(-278*d*d)+.052*ease(-d*12));
+        }
+        const gain=Math.min(.144,push)/dist-.173*S[1];
+        const anchor=Math.sin(Math.PI*f);
+        x+=anchor*(W[0]*.066*scale+dx*gain+.013*noise(u*.8,key+58));
+        y+=anchor*(W[1]*.042+dy*gain);
+      }
+
+      const hot=.5+.5*Math.cos(key+f*15.3-time*1.79);
+      let e=power*(.772+.177*noise(7.3*f+time*.26,key+232)+.32*hot**3+.075*S[1]);
+      if(level)e*=1-ease(f*.967);
+
+      const k=i*3;
+      row[k]=x;row[k+1]=y;row[k+2]=e;
+      if(!i)continue;
+      const w=width*(.70+.48*e);
+      lineData[index++]=row[k-3];
+      lineData[index++]=row[k-2];
+      lineData[index++]=x;
+      lineData[index++]=y;
+      lineData[index++]=w;
+      lineData[index++]=e;
+      lineData[index++]=.022*Math.sqrt(Math.max(.14,w));
+      lineData[index++]=front;
+    }
+
+    if(level===2)return;
+    const random=rng((key*7919+134633)>>>0);
+    const count=level?1+(key&1):front?12:8;
+    for(let j=0;j<count;j++){
+      const i=Math.max(1,Math.min(n-1,Math.floor(n*(j+.19+.57*random())/count)));
+      const a0=Math.max(0,i-3)*3,a1=Math.min(n,i+3)*3,k=i*3;
+      const x=row[k],y=row[k+1];
+      const dir=Math.atan2(row[a1+1]-row[a0+1],row[a1]-row[a0]);
+      const angle=dir+(random()>.5?1:-1)*(.31+.98*random());
+      const turn=angle+(random()-.5)*1.14;
+      const len=scale*(level?.013+.052*random():.044+.177*random()**2);
+      const x1=x+.51*len*Math.cos(angle),y1=y+.51*len*Math.sin(angle);
+      const x2=x1+.53*len*Math.cos(turn),y2=y1+len*(.53*Math.sin(turn)+.107);
+      trace([x,y,x1,y1,x2,y2],level+1,key*23+17+j,
+            width*(.38+.177*random()),row[k+2]*(.729+.194*random()),front,.177*len);
+    }
+  }
+
+  const main=routes[vertical];
+  for(let i=0;i<main.length;i++){
+    const z=i<2?.42:.75;
+    const a=main[i].map((v,j)=>j%2?v+W[3]*z:(v-.5)*V[2]+W[2]*z);
+    trace(a,0,139+i*773,[1.32,1.11,.75,.83][i],
+          [1.02,.938,.79,.86][i],i<2?1:0,(i<2?.024:.021)*scale);
+  }
+  lines.set(lineData,index);
+}
+
+/* 输入状态机：新手势不会清除仍在空间中传播的旧波前。 */
+const held=new Map(),blasts=[],ripples=[];
+let phase='idle',eventCount=0,started=0,released=-100,tail=0,mark=0,chargeSfxTimer=0;
+let gx=.5,gy=.5,ox=0,oy=0,lastX=.5,lastY=.5;
+let sx=0,sy=0,pt=0,vx=0,vy=0;
+
+function sfx(type,strength,x=gx,y=gy){
+  strength=sat(strength);
+  x=sat(x);y=sat(y);
+  eventCount++;
+  window.dispatchEvent(new CustomEvent('art-sfx',{detail:{type,strength,x,y}}));
+}
+function chargeAt(t){
+  if(!held.size)return 0;
+  const x=sat((t-started)/1.63);
+  return x*(2-x);
+}
+function centroid(){
+  let x=0,y=0;
+  for(const p of held.values()){x+=p.x;y+=p.y}
+  return [x/held.size,y/held.size];
+}
+function anchor(){
+  const p=centroid();
+  ox=gx-p[0];oy=gy-p[1];
+}
+function begin(id,x,y){
+  if(held.has(id))return;
+  const t=now(),first=!held.size;
+  if(first){
+    phase='charging';
+    started=t;mark=0;
+    gx=x;gy=y;sx=sy=0;pt=t;
+  }
+  held.set(id,{x,y});
+  anchor();
+  ripples.unshift({x,y,t});
+  if(ripples.length>5)ripples.pop();
+  sfx('touch',.31,x,y);
+  if(first){
+    sfx('begin',.12,x,y);
+    clearInterval(chargeSfxTimer);
+    chargeSfxTimer=setInterval(()=>{
+      if(held.size)sfx('charge',chargeAt(now()));
+    },100);
+  }
+}
+function track(e){
+  let x=sat(e.clientX/Math.max(1,canvas.clientWidth));
+  let y=sat(e.clientY/Math.max(1,canvas.clientHeight));
+  if(held.has(e.pointerId)){
+    const p=held.get(e.pointerId);
+    p.x=x;p.y=y;
+    const c=centroid();
+    x=sat(c[0]+ox);y=sat(c[1]+oy);
+  }else if(held.size||e.pointerType==='touch')return;
+
+  const t=e.timeStamp*.001,dt=Math.max(.004,t-pt);
+  if(Math.abs(x-gx)+Math.abs(y-gy)>.00001){
+    sx=mix(sx,Math.max(-4,Math.min(4,(x-gx)/dt)),.64);
+    sy=mix(sy,Math.max(-4,Math.min(4,(y-gy)/dt)),.64);
+    pt=t;
+  }
+  gx=x;gy=y;
+}
+function finish(id,cancelled=false){
+  if(!held.has(id))return;
+  const t=now(),q=chargeAt(t);
+  held.delete(id);
+  if(held.size){
+    anchor();
+    return;
+  }
+  clearInterval(chargeSfxTimer);chargeSfxTimer=0;
+  tail=Math.max(q,tail*Math.exp(-3.2*(t-released)));
+  released=t;
+  lastX=gx;lastY=gy;
+  if(cancelled){
+    phase='settle';
+    sfx('settle',q*.24);
+  }else{
+    phase='release';
+    const strength=.245+.755*q;
+    blasts.unshift({t,strength});
+    if(blasts.length>6)blasts.pop();
+    const inertia=Math.exp(-17*Math.max(0,t-pt))*(reduced.matches?.08:.65);
+    vx+=sx*inertia;vy+=sy*inertia;
+    sfx('release',strength);
+  }
+  sx=sy=0;
+}
+function free(cancelled=true){
+  const ids=Array.from(held.keys());
+  if(!cancelled){held.clear();clearInterval(chargeSfxTimer);chargeSfxTimer=0;}
+  for(const id of ids){
+    if(cancelled)finish(id,true);
+    if(id>=0&&canvas.hasPointerCapture(id)){
+      try{canvas.releasePointerCapture(id)}catch(_){}
+    }
+  }
+  gx=gy=.5;
+  sx=sy=0;
+}
+function reset(){
+  free(false);
+  phase='idle';
+  started=0;released=-100;tail=mark=0;
+  ox=oy=vx=vy=0;
+  lastX=lastY=.5;
+  blasts.length=ripples.length=0;
+  pulse.fill(0);tap.fill(0);W.fill(0);S.fill(0);
+  S[3]=reduced.matches?.15:1;
+  sfx('reset',1,.5,.5);
+}
+
+canvas.addEventListener('pointerdown',e=>{
+  if(e.button!==0)return;
+  e.preventDefault();
+  try{canvas.setPointerCapture(e.pointerId)}catch(_){}
+  begin(e.pointerId,sat(e.clientX/canvas.clientWidth),sat(e.clientY/canvas.clientHeight));
+});
+canvas.addEventListener('pointermove',e=>{
+  const samples=e.getCoalescedEvents?.();
+  if(samples)for(const p of samples)track(p);
+  track(e);
+});
+window.addEventListener('pointerup',e=>{
+  if(!held.has(e.pointerId))return;
+  track(e);
+  finish(e.pointerId);
+  if(!held.size&&e.pointerType==='touch')gx=gy=.5;
+  if(canvas.hasPointerCapture(e.pointerId)){
+    try{canvas.releasePointerCapture(e.pointerId)}catch(_){}
+  }
+});
+function cancelPointer(e){
+  finish(e.pointerId,true);
+  if(!held.size)gx=gy=.5;
+}
+canvas.addEventListener('pointercancel',cancelPointer);
+canvas.addEventListener('lostpointercapture',cancelPointer);
+canvas.addEventListener('pointerleave',()=>{
+  if(!held.size)gx=gy=.5;
+});
+canvas.addEventListener('contextmenu',e=>e.preventDefault());
+window.addEventListener('blur',()=>free());
+window.addEventListener('keydown',e=>{
+  if(e.ctrlKey||e.altKey||e.metaKey)return;
+  if(e.code==='KeyR'&&!e.repeat){reset();return}
+  if(e.code==='Escape'){free();return}
+  if(e.code==='Space'||e.code==='Enter'){
+    e.preventDefault();
+    if(!e.repeat)begin(-1,.5,.69);
+  }
+});
+window.addEventListener('keyup',e=>{
+  if(e.code==='Space'||e.code==='Enter'){
+    finish(-1);
+    if(!held.size)gx=gy=.5;
+  }
+});
+
+function evolve(t,dt){
+  const motion=reduced.matches?.15:1;
+  const q=chargeAt(t),age=t-released;
+
+  if(!held.size){
+    if(phase==='release'&&age>=.96){
+      phase='settle';
+      sfx('settle',.16+.44*tail,lastX,lastY);
+    }
+    if(phase==='settle'&&age>=2.68)phase='idle';
+  }
+
+  S[0]+=dt*motion;
+  S[1]=Math.max(q,tail*Math.exp(-3.2*age));
+  S[2]=0;S[3]=motion;
+  pulse.fill(0);
+  for(let i=0;i<blasts.length;i++){
+    const b=blasts[i],a=t-b.t;
+    if(a<0||a>=2.68)continue;
+    const fade=1-ease((a-.56)/2.12);
+    pulse[2*i]=.012+(.80+.49*b.strength)*(1-Math.exp(-1.68*a));
+    pulse[2*i+1]=b.strength*fade*(.17+.83*motion);
+    S[2]+=b.strength*9*a*Math.exp(1-9*a);
+  }
+  S[2]=Math.min(1,S[2])*(.25+.75*motion);
+
+  tap.fill(0);
+  for(let i=0;i<ripples.length;i++){
+    const r=ripples[i],u=(t-r.t)/.61;
+    if(u<0||u>=1)continue;
+    tap[4*i]=r.x;tap[4*i+1]=r.y;
+    tap[4*i+2]=.004+(.039+.021*motion)*(1-(1-u)**2);
+    tap[4*i+3]=.71*(1-ease(u));
+  }
+
+  const steps=Math.max(1,Math.ceil(dt*120)),h=dt/steps;
+  for(let i=0;i<steps;i++){
+    vx+=((2*gx-1)*motion-W[0])*224*h;
+    vy+=((2*gy-1)*motion-W[1])*224*h;
+    vx*=Math.exp(-21*h);vy*=Math.exp(-21*h);
+    W[0]+=vx*h;W[1]+=vy*h;
+  }
+  const t0=S[0],factor=1-Math.exp(-5.3*dt);
+  const scale=B[3]?.61:1;
+  W[2]=mix(W[2],scale*(-.022*W[0]+.0042*Math.sin(t0*.257)),factor);
+  W[3]=mix(W[3],-.013*W[1]+.0026*Math.sin(t0*.197+.5),factor);
+  B[0]=V[2]*(B[3]?-.014:.008)+W[2];
+  B[1]=(B[3]?.769:.753)+W[3];
+}
+
+/* 主缓冲、体积辅助缓冲和弱设备档位分别记录。 */
+const info=gl.getExtension('WEBGL_debug_renderer_info');
+const renderer=info?gl.getParameter(info.UNMASKED_RENDERER_WEBGL):'';
+const software=/swiftshader|llvmpipe|softpipe|software rasterizer/i.test(renderer);
+const maxSize=Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE),
+                       gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),
+                       ...gl.getParameter(gl.MAX_VIEWPORT_DIMS));
+let tier=software?3:(maxSize<3840||(navigator.deviceMemory&&navigator.deviceMemory<=2))?2:0;
+let dirty=true,quality='',lost=false,raf=0,last=0;
+let measured=0,late=0;
+
+function fit(){
+  const cw=Math.max(1,canvas.clientWidth),ch=Math.max(1,canvas.clientHeight);
+  const ar=cw/ch,tall=ar<.93;
+  const phone=tall||(matchMedia('(pointer: coarse)').matches&&Math.min(cw,ch)<850);
+  let w,h;
+  if(phone){
+    const long=Math.round(Math.min(tier===3?1080:tier===2?1440:2592,
+      Math.max(1480,Math.max(cw,ch)*Math.min(3,devicePixelRatio||1))));
+    w=ar<1?Math.round(long*ar):long;
+    h=ar<1?long:Math.round(long/ar);
+  }else{
+    w=tier===3?1280:tier===2?1920:3840;
+    h=tier===3?720:tier===2?1080:2160;
+  }
+  const scale=Math.min(1,maxSize/Math.max(w,h));
+  w=Math.max(2,Math.floor(w*scale));
+  h=Math.max(2,Math.floor(h*scale));
+  if(canvas.width!==w)canvas.width=w;
+  if(canvas.height!==h)canvas.height=h;
+  w=gl.drawingBufferWidth;h=gl.drawingBufferHeight;
+
+  V[0]=w;V[1]=h;V[2]=ar;
+  V[3]=Math.max(1/h,ar/w,.69/ch);
+  B[2]=tall?.069:.077;
+  B[3]=tall?1:0;
+  quality=tier>=2||scale<1?'low':phone?'mobile':
+          w===3840&&h===2160?'native-4K':'low';
+  canvas.dataset.quality=quality;
+  canvas.dataset.resolution=w+'×'+h;
+  canvas.dataset.tier=quality==='low'?'低档':quality;
+
+  const ratio=tier===0?2.7:tier===1?3.4:tier===2?3.3:3.8;
+  const vw=Math.max(2,Math.round(w/ratio));
+  const vh=Math.max(2,Math.round(h/ratio));
+
+  if(!lightBuffer||lightBuffer.w!==w||lightBuffer.h!==h){
+    lightBuffer?.dispose();
+    lightBuffer=target(w,h,1,1,true);
+  }
+  if(!cloudBuffer||cloudBuffer.w!==vw||cloudBuffer.h!==vh){
+    cloudBuffer?.dispose();
+    cloudBuffer=target(vw,vh,2,2);
+  }
+  buildCity();
+  dirty=false;
+}
+
+window.artAudit={
+  get phase(){return phase},
+  get charge(){return chargeAt(now())},
+  get width(){return gl.drawingBufferWidth},
+  get height(){return gl.drawingBufferHeight},
+  get eventCount(){return eventCount},
+  get quality(){return quality},
+  get tier(){return tier},
+  get volumeWidth(){return cloudBuffer?.w||0},
+  get volumeHeight(){return cloudBuffer?.h||0},
+  get reducedMotion(){return reduced.matches},
+  get pointerCount(){return held.size},
+  get contextLost(){return lost},
+  reset
+};
+
+function render(){
+  electricity();
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER,lightBuffer.f);
+  gl.viewport(0,0,V[0],V[1]);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.enable(gl.BLEND);
+  gl.blendEquation(gl.MAX);
+  gl.blendFunc(gl.ONE,gl.ONE);
+  useArc();
+  lines.draw();
+
+  gl.disable(gl.BLEND);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D,lightBuffer.textures[0]);
+  gl.generateMipmap(gl.TEXTURE_2D);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER,cloudBuffer.f);
+  gl.viewport(0,0,cloudBuffer.w,cloudBuffer.h);
+  useVapor();
+  gl.drawArrays(gl.TRIANGLES,0,3);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+  gl.viewport(0,0,V[0],V[1]);
+  useSky();
+  gl.drawArrays(gl.TRIANGLES,0,3);
+
+  gl.enable(gl.BLEND);
+  gl.blendEquation(gl.FUNC_ADD);
+  gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+  useCity();
+  buildings.draw();
+
+  gl.enable(gl.SCISSOR_TEST);
+  gl.scissor(0,0,V[0],Math.ceil(V[1]*.56));
+  useGround();
+  gl.drawArrays(gl.TRIANGLES,0,3);
+  gl.disable(gl.SCISSOR_TEST);
+
+  gl.blendFunc(gl.ONE,gl.ONE);
+  useDust();
+  gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,tier>=2?88:165);
+  gl.disable(gl.BLEND);
+}
+
+function frame(){
+  raf=0;
+  if(lost||document.hidden)return;
+  const t=now(),elapsed=last?Math.max(0,t-last):1/60;
+  last=t;
+
+  if(dirty)fit();
+  evolve(t,Math.min(elapsed,1/15));
+  render();
+
+  if(tier<3&&elapsed<.6){
+    measured++;
+    if(elapsed>.049)late++;
+    if(measured>=96){
+      if(late>64){
+        tier++;
+        dirty=true;
+      }
+      measured=late=0;
+    }
+  }
+  raf=requestAnimationFrame(frame);
+}
+
+function pause(){
+  if(raf)cancelAnimationFrame(raf);
+  raf=0;last=0;measured=late=0;
+}
+function resume(){
+  if(!raf&&!lost&&!document.hidden){
+    last=0;
+    raf=requestAnimationFrame(frame);
+  }
+}
+function init(){
+  gl.disable(gl.DEPTH_TEST);
+  gl.disable(gl.CULL_FACE);
+  gl.disable(gl.DITHER);
+  gl.clearColor(0,0,0,0);
+  useArc=program(arcVS,arcFS);
+  useVapor=program(screenVS,vaporFS);
+  useSky=program(screenVS,skyFS);
+  useCity=program(cityVS,cityFS);
+  useGround=program(screenVS,foregroundFS);
+  useDust=program(dustVS,dustFS);
+  makeDensity();
+  lines=batch(8192);
+  buildings=batch(160);
+  lightBuffer=cloudBuffer=null;
+  fit();
+  resume();
+}
+
+window.addEventListener('resize',()=>{dirty=true},{passive:true});
+window.visualViewport?.addEventListener('resize',()=>{dirty=true},{passive:true});
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){free();pause()}
+  else{dirty=true;resume()}
+});
+window.addEventListener('pagehide',()=>{free();pause()});
+window.addEventListener('pageshow',()=>{dirty=true;resume()});
+canvas.addEventListener('webglcontextlost',e=>{
+  e.preventDefault();
+  lost=true;
+  free();
+  pause();
+});
+canvas.addEventListener('webglcontextrestored',()=>{
+  lost=false;
+  init();
+});
+
+init();
+})();
+</script>
+</body>
+</html>
