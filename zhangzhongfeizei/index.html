@@ -1,0 +1,5007 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#fffdf8">
+<title>掌中飞贼</title>
+
+<!--
+《掌中飞贼》｜可触摸的视觉诗 V1.0
+
+依赖：原生 WebGL 2、Web Audio、Pointer Events，无外部库。
+将本文件保存为 index.html，与用户提供的 cloud-frame.png 放在同一目录。
+图一只作造型参考，不读取。建议通过本地静态服务器打开，以允许读取背景像素。
+file:// 下若浏览器禁止读取本地图片像素，保留原图显示，袋内金属折射仍然工作。
+
+制作单：
+概念：将一件试图飞走的金色物件，封存在掌心可以揉碎、又会复原的薄膜中。
+构图备选：A. 横展双翼、偏左下重心；B. 非对称弧翼、下沉金球、竖向呼吸域。
+采用 B，视觉锚点 (0.50,0.47)，保持整个包装的轮廓及天然云框。
+色彩：#FFFDF8 / #E6B86A / #A56B27 / #402516 / #FFF8DE。
+文字：画面无常驻文字。固定正交视点；镜面光、薄膜应力和柔体承担运动。
+结构：体积约束笼＋细分球壳、独立翼片弹簧链、双面弹性膜、碎块接触代理。
+手势：拖捏、长按、双指挤压；双击/双触复原；碎裂后静置也会重新聚合。
+键盘：空格按压，方向键拖动，R 复原，。
+验收：地址附加 ?audit=1，控制台与 window.pocketAudit 提供实际采帧、
+几何遮罩、交互记录、帧间隔统计及 20 次重聚压力测试。
+本源码未在浏览器、真机或 GPU 上实际运行，三轮视觉、听感及性能验收尚未验证。
+-->
+
+<style>
+  :root {
+    color-scheme: light;
+    background: #fffdf8;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+  }
+  body {
+    background: #fffdf8;
+    font-family: system-ui, sans-serif;
+  }
+  #stage {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+    isolation: isolate;
+  }
+  #cloud {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    display: block;
+  }
+  #safe {
+    position: absolute;
+    inset: env(safe-area-inset-top, 0px)
+           env(safe-area-inset-right, 0px)
+           env(safe-area-inset-bottom, 0px)
+           env(safe-area-inset-left, 0px);
+    pointer-events: none;
+  }
+  #art {
+    display: block;
+    position: absolute;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+    outline: none;
+    cursor: grab;
+  }
+  #art:active { cursor: grabbing; }
+  #art:focus-visible {
+    outline: 1px solid rgb(143 101 45 / 35%);
+    outline-offset: -5px;
+    border-radius: 14px;
+  }
+  #message {
+    position: absolute;
+    inset: 46% 8% auto;
+    text-align: center;
+    font-size: 14px;
+    color: #74522e;
+    letter-spacing: .12em;
+    pointer-events: none;
+  }
+  #message:empty { display: none; }
+  #audio-toggle {
+    position:absolute;z-index:3;right:calc(env(safe-area-inset-right,0px) + 17px);top:calc(env(safe-area-inset-top,0px) + 17px);
+    width:44px;height:44px;display:grid;place-items:center;border:0;background:transparent;color:#765b3b;
+    border-radius:50%;cursor:pointer;opacity:.65;-webkit-tap-highlight-color:transparent;
+  }
+  #audio-toggle:hover,#audio-toggle:focus-visible{opacity:1;outline:1px solid rgb(118 91 59 / 28%);}
+  #audio-toggle svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round;}
+  #audio-toggle .silent{display:none;}
+  #audio-toggle.muted .audible{display:none;}
+  #audio-toggle.muted .silent{display:block;}
+</style>
+</head>
+
+<body>
+<main id="stage" aria-label="掌中飞贼，交互数字雕塑">
+  <canvas id="cloud" aria-hidden="true"></canvas>
+  <div id="safe"></div>
+  <canvas id="art" tabindex="0" role="application"
+    aria-label="透明包装里的金色飞贼。拖动揉捏，长按压碎，双指挤压，双击复原。键盘空格按压，方向键移动，R 复原，M 静音。">
+  </canvas>
+  <div id="message" role="status"></div>
+  <button id="audio-toggle" type="button" aria-label="关闭音效" aria-pressed="true" title="关闭音效 (M)">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><g class="audible"><path d="M16 8c2 2 2 6 0 8M18.5 5c4 4 4 10 0 14"/></g><g class="silent"><path d="M16 10l5 5m0-5-5 5"/></g></svg>
+  </button>
+</main>
+
+<script>
+(() => {
+'use strict';
+
+/* ───────────────────────── 基础环境 ───────────────────────── */
+
+const stage = document.getElementById('stage');
+const canvas = document.getElementById('art');
+const cloud = document.getElementById('cloud');
+const safe = document.getElementById('safe');
+const message = document.getElementById('message');
+const bg2 = cloud.getContext('2d', {alpha:false});
+const controller = new AbortController();
+
+const listen = (target, type, fn, options = {}) =>
+  target.addEventListener(type, fn, {...options, signal:controller.signal});
+
+const {
+  sin, cos, abs, sqrt, hypot, max, min, floor, ceil, exp, PI
+} = Math;
+
+const TAU = PI * 2;
+const clamp = (x,a,b) => max(a,min(b,x));
+const mix = (a,b,t) => a+(b-a)*t;
+const smooth = (a,b,x) => {
+  const t = clamp((x-a)/(b-a),0,1);
+  return t*t*(3-2*t);
+};
+const unit = (x,y,z) => {
+  const l = sqrt(x*x+y*y+z*z) || 1;
+  return [x/l,y/l,z/l];
+};
+
+let seed = 718391;
+function random(){
+  seed = (Math.imul(seed,1664525)+1013904223) >>> 0;
+  return seed/4294967296;
+}
+const signed = () => random()*2-1;
+
+const BX = 1.82;
+const BY = 1.61;
+const VIEW = 4.10;
+const Cx = -.135;
+const Cy = -.485;
+const R = .605;
+const ROLL = .023;
+const DT = 1/120;
+
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const coarse = matchMedia('(pointer: coarse)');
+
+let time = 0;
+let phase = 'idle';
+let phaseTime = 0;
+let brokenCount = 0;
+let burst=null;
+const coreDrops=[],gelWounds=[];
+let replayCount = 0;
+let pairGrip = null;
+
+let destroyed = false;
+let hidden = document.hidden;
+let contextLost = false;
+let resizePending = true;
+let dirty = true;
+let raf = 0;
+let quality = 1;
+let frameLast = 0;
+let accumulator = 0;
+let gpu = null;
+
+let layout = {
+  left:0, top:0, side:1, scale:1,
+  width:1, height:1, pixels:1
+};
+
+const hands = new Map();
+
+const light = {
+  x:0, y:0, tx:0, ty:0
+};
+
+function setPhase(next){
+  phase = next;
+  phaseTime = 0;
+}
+
+const gl = canvas.getContext('webgl2', {
+  alpha:true,
+  premultipliedAlpha:true,
+  antialias:false,
+  depth:false,
+  stencil:false,
+  preserveDrawingBuffer:false,
+  powerPreference:'high-performance'
+});
+
+const frameImage = new Image();
+let imageReady = false;
+let imageFailed = false;
+
+/* ──────────── 原始云框：不拉伸天然云层，不裁掉上下边界 ──────────── */
+
+// R3: derive a pigment palette from the supplied artwork, not a backdrop plane.
+// R4 intentionally has no decorative imagery. Procedural contact shadow is rendered by pGround.
+let skyStamp='';
+function paintCloud(){
+  const W=cloud.width,H=cloud.height,g=bg2,stamp=W+':'+H;
+  if(stamp===skyStamp)return;skyStamp=stamp;
+  g.setTransform(1,0,0,1,0,0);
+  g.globalAlpha=1;g.filter='none';g.fillStyle='#fffdf8';g.fillRect(0,0,W,H);
+}
+imageReady=true;
+if(!gl){
+  const fallback = () => {
+    cloud.width = innerWidth;
+    cloud.height = innerHeight;
+    paintCloud();
+  };
+  frameImage.onload = () => { imageReady=true; fallback(); };
+  fallback();
+  listen(window,'resize',fallback);
+  message.textContent = '此作品需要支持 WebGL 2 的浏览器';
+  return;
+}
+
+/* ─────────────────── 物理事件驱动的声音 ─────────────────── */
+
+const audio = (() => {
+  // Temporary ORIGINAL procedural foley. No Sound plugin or music was used.
+  // Fixed reusable PCM sources, continuous rub beds and discrete physical events.
+  const button=document.getElementById('audio-toggle');
+  let ac=null, master=null, limiter=null, meter=null, muted=false, unlocked=false, suspendTimer=0, pending=[];
+  let bank=null, beds=Object.create(null), voices=new Set(), last=Object.create(null), counters=Object.create(null), peakVoices=0, initMs=0;
+  const clampA=(v,a,b)=>Math.max(a,Math.min(b,v));
+  function makeBank(sr){
+    const out={}; let seed=231491;
+    function rnd(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;}
+    const noise=()=>2*rnd()-1, coeff=f=>1-Math.exp(-2*Math.PI*f/sr);
+    function synth(name,duration,variant,fn,loop=false){
+      const n=Math.floor(sr*duration), data=new Float32Array(n), low=new Float64Array(5);
+      const co=[80,280,900,2600,7000].map(coeff);
+      let peak=0;
+      for(let i=0;i<n;i++){
+        const t=i/sr,q=noise();
+        for(let j=0;j<5;j++)low[j]+=co[j]*(q-low[j]);
+        const B=(a,b)=>low[b]-low[a];
+        const t1=fn(t,q,low,B,variant);
+        const edge=loop?1:Math.min(1,t/.0015,(duration-t)/.007);
+        data[i]=Math.tanh(t1*.85)*Math.max(0,edge);
+        peak=Math.max(peak,Math.abs(data[i]));
+      }
+      if(loop){
+        // Short linear crossfade at loop seam, not a repeating pulse.
+        const f=Math.floor(sr*.018);
+        for(let i=0;i<f;i++){
+          const k=i/f;
+          data[n-f+i]=data[n-f+i]*(1-k)+data[f-1-i]*k;
+        }
+      }
+      const scale=peak>.001?.72/peak:1;
+      for(let i=0;i<n;i++)data[i]*=scale;
+      (out[name]??=[]).push(ac.createBuffer(1,n,sr));
+      out[name][out[name].length-1].copyToChannel(data,0);
+    }
+    function env(t,on,d,dec){const x=t-on;return x<0||x>d?0:Math.min(1,x/.0018)*Math.exp(-dec*x)*Math.min(1,(d-x)/.007);}
+    function crack(t,starts,dec=48){let s=0;for(let j=0;j<starts.length;j++)s+=env(t,starts[j],.077,dec+j*4)*(j===0?1:.42/(1+j*.13));return s;}
+    for(let k=0;k<2;k++){
+      const a=.013+k*.004,b=.033+k*.007,d=.057+k*.004;
+      synth('filmTap',.135,k,(t,q,L,B)=>crack(t,[0,a,b,d],57)*(B(2,4)*1.2+(q-L[4])*.26+B(1,2)*.39));
+      synth('clayTap',.19,k,(t,q,L,B)=>(env(t,.002,.18,15)*(L[1]*2.5+B(1,2)*.9)+env(t,.048,.095,28)*B(2,3)*.25));
+      synth('wingTap',.14,k,(t,q,L,B)=>crack(t,[0,a*.8,b],58)*(B(2,4)*1.25+B(1,2)*.25+(.18*Math.sin(2*Math.PI*(2460+k*170)*t)+.12*Math.sin(2*Math.PI*(3560+k*290)*t))*Math.exp(-100*t)));
+      synth('shell',.26,k,(t,q,L,B)=>crack(t,[0,.009,a+.01,.035,b+.021,d+.025],43)*(B(2,4)*1.8+(q-L[4])*.65+B(1,2)*.52)+env(t,0,.17,24)*L[1]*1.7+.24*Math.sin(2*Math.PI*(1810+k*137)*t)*Math.exp(-85*t));
+      synth('wingTear',.24,k,(t,q,L,B)=>crack(t,[0,.007,.021,.043,b+.026,.09],48)*(B(2,4)*1.1+(q-L[4])*.22)+env(t,.014,.16,29)*B(1,2)*.45+.1*Math.sin(2*Math.PI*(2810+k*173)*t)*Math.exp(-93*t));
+      synth('gel',.27,k,(t,q,L,B)=>{
+        const swell=Math.sin(Math.PI*Math.min(1,t/.27))**2;
+        const pop=env(t,.028,.07,55)+.3*env(t,.12+k*.012,.09,43);
+        return .95*swell*(L[1]*1.5+B(1,2)*.67)+.26*pop*B(2,3)+.12*Math.sin(2*Math.PI*(120*t+135*t*t))*swell;
+      });
+      synth('drop',.11,k,(t,q,L,B)=>env(t,0,.105,27)*(L[1]*2+B(1,2)*.79)+.07*Math.sin(2*Math.PI*(260*t-620*t*t))*Math.exp(-39*t));
+      synth('hit',.12,k,(t,q,L,B)=>env(t,0,.12,35)*(L[1]*2.3+B(1,3)*.48));
+      synth('release',.15,k,(t,q,L,B)=>env(t,.002,.145,22)*(L[1]*1.0+B(1,3)*.75)+.25*crack(t,[.012,.052],56)*B(2,4));
+      synth('reset',.31,k,(t,q,L,B)=>env(t,0,.30,9)*(L[1]*1.7+B(1,2)*.63)+.32*crack(t,[.025,.079,.11],53)*B(2,4));
+    }
+    synth('filmLoop',1.37,0,(t,q,L,B)=>{
+      const micro=.19+.81*(.5+.5*Math.sin(2*Math.PI*5.13*t+.8*Math.sin(2*Math.PI*1.2*t)))**4;
+      return micro*(B(2,4)*1.1+(q-L[4])*.30)+B(1,2)*.15;
+    },true);
+    synth('clayLoop',1.51,0,(t,q,L,B)=> (.63+.37*Math.sin(2*Math.PI*3.73*t)**2)*(L[1]*1.9+B(1,2)*.78)+B(2,3)*.10,true);
+    synth('wingLoop',1.23,0,(t,q,L,B)=>(.45+.55*Math.sin(2*Math.PI*8.9*t+.6*Math.sin(2*Math.PI*2.1*t))**4)*(B(2,4)*1.32+B(1,2)*.29),true);
+    return out;
+  }
+  function syncButton(){
+    if(!button)return;
+    button.classList.toggle('muted',muted);
+    button.setAttribute('aria-label',muted?'打开音效':'关闭音效');
+    button.setAttribute('aria-pressed',String(!muted));
+    button.title=muted?'打开音效 (M)':'关闭音效 (M)';
+  }
+  function ramp(g,value,at,tc=.026){
+    g.cancelScheduledValues(at);
+    g.setTargetAtTime(value,at,tc);
+  }
+  function startBeds(){
+    if(!ac||Object.keys(beds).length) return;
+    for(const type of ['film','clay','wing']){
+      const src=ac.createBufferSource(),gain=ac.createGain(),pan=ac.createStereoPanner?.();
+      src.buffer=bank[type+'Loop'][0];src.loop=true;gain.gain.value=.00001; src.connect(gain);
+      if(pan){gain.connect(pan);pan.connect(master);}else gain.connect(master);
+      src.start(ac.currentTime+.003,Math.random()*.43);
+      beds[type]={src,gain,pan};
+    }
+  }
+  function openMaster(){
+    if(!ac)return;
+    ramp(master.gain,muted||hidden?.00001:.62,ac.currentTime,.032);
+  }
+  function init(){
+    if(destroyed)return;
+    try{
+      if(!ac){
+        const Audio=window.AudioContext||window.webkitAudioContext;
+        if(!Audio)return;
+        const begin=performance.now();
+        ac=new Audio({latencyHint:'interactive'});
+        master=ac.createGain();master.gain.value=.00001;
+        limiter=ac.createDynamicsCompressor();limiter.threshold.value=-13;limiter.knee.value=12;
+        limiter.ratio.value=3.5;limiter.attack.value=.004;limiter.release.value=.12;
+        meter=ac.createAnalyser();meter.fftSize=1024;
+        master.connect(limiter);limiter.connect(meter);meter.connect(ac.destination);
+        bank=makeBank(Math.min(ac.sampleRate,32000));startBeds();initMs=performance.now()-begin;
+      }
+      unlocked=true;
+      clearTimeout(suspendTimer);
+      if(ac.state==='running'){openMaster();return;}
+      ac.resume().then(()=>{
+        openMaster();
+        const entries=pending;pending=[];
+        for(const data of entries)event(...data);
+      }).catch(()=>{pending=[];});
+    }catch(err){console.warn('音效初始化不可用',err);}
+  }
+  function one(name,power,x,level=1,rate=1){
+    if(!ac||voices.size>=12||power<.015||!bank[name])return;
+    const options=bank[name], src=ac.createBufferSource(),g=ac.createGain(),pan=ac.createStereoPanner?.();
+    src.buffer=options[Math.floor(Math.random()*options.length)];
+    src.playbackRate.value=clampA(rate*(.94+Math.random()*.12),.65,1.6);
+    const t=ac.currentTime+.004;
+    g.gain.value=clampA(level*power,.00001,.58);
+    src.connect(g);
+    if(pan){pan.pan.value=clampA(x/BX,-.72,.72);g.connect(pan);pan.connect(master);}else g.connect(master);
+    const v={src,g,pan};voices.add(v);peakVoices=Math.max(peakVoices,voices.size);
+    src.onended=()=>{voices.delete(v);src.disconnect();g.disconnect();pan?.disconnect();};
+    src.start(t);
+  }
+  function bed(type,p,x,speed){
+    const b=beds[type]; if(!b)return;
+    const now=ac.currentTime, g=b.gain.gain;
+    const drive=clampA(p,0,1.25);
+    const v=clampA(speed/5,0,1);
+    const amplitude=(type==='film'?.18:type==='clay'?.20:.13)*drive*(.30+.7*v);
+    g.cancelScheduledValues(now);
+    g.setTargetAtTime(Math.max(.00001,amplitude),now,.022);
+    // If no contact update arrives, stop automatically. No noisy idle loop.
+    g.setTargetAtTime(.00001,now+.09,.064);
+    if(b.pan)ramp(b.pan.pan,clampA(x/BX,-.68,.68),now,.05);
+    ramp(b.src.playbackRate,.77+v*.57,now,.06);
+  }
+  function event(type,power=1,x=0,speed=0,kind=0){
+    if(!ac||muted||hidden||!unlocked)return;
+    if(ac.state!=='running'){
+      if(pending.length<3)pending.push([type,power,x,speed,kind]);
+      return;
+    }
+    const now=ac.currentTime,p=clampA(power,.02,1.35),v=clampA(speed/8,0,1.2);
+    const gap={film:.045,clay:.065,wing:.060,seam:.09,hit:.075,break:.105,release:.12,gel:.18,drop:.145,reset:.3}[type]??.1;
+    const key=type+(type==='clay'||type==='wing'||type==='break'?kind:'');
+    if(now-(last[key]??-10)<gap)return;
+    last[key]=now;counters[type]=(counters[type]||0)+1;
+    if(type==='film'||type==='clay'||type==='wing'){
+      if(speed>.08 || p>.47)bed(type,p,x,speed);
+      else one(type==='film'?'filmTap':type==='clay'?'clayTap':'wingTap',p,x,type==='film'?.24:type==='clay'?.24:.22,1);
+      if(type==='film'&&p>.71&&v>.3&&now-(last.filmCrack??-10)>.18){
+        last.filmCrack=now;one('filmTap',p,x,.20,1+.14*v);
+      }
+      return;
+    }
+    if(type==='break'){one(kind===0?'shell':'wingTear',p,x,kind===0?.54:.46,1+.08*v);return;}
+    if(type==='gel'){one('gel',p,x,.25,.86+.17*v);return;}
+    if(type==='drop'){one('drop',p,x,.20,1+.12*v);return;}
+    if(type==='hit'){one(kind===0?'hit':'wingTap',p,x,.30,1+.08*v);return;}
+    if(type==='seam'){one('filmTap',p,x,.30,1+.1*v);return;}
+    if(type==='release'){one('release',p,x,kind===0?.27:.22,1+.16*v);return;}
+    if(type==='reset'){one('reset',p,x,.21,.92);}
+  }
+  function pause(){
+    if(!ac)return;
+    ramp(master.gain,.00001,ac.currentTime,.04);
+    for(const b of Object.values(beds))ramp(b.gain.gain,.00001,ac.currentTime,.025);
+    pending=[];clearTimeout(suspendTimer);
+    suspendTimer=setTimeout(()=>{if(ac&&hidden)ac.suspend().catch(()=>{});},220);
+  }
+  function resume(){if(ac&&unlocked)init();}
+  function toggle(){
+    muted=!muted;
+    if(!muted)init();
+    if(ac){openMaster();if(muted){pending=[];for(const b of Object.values(beds))ramp(b.gain.gain,.00001,ac.currentTime,.025);}}
+    syncButton();
+  }
+  function dispose(){
+    clearTimeout(suspendTimer);pending=[];
+    for(const v of voices){try{v.src.stop();}catch(_){}}
+    for(const b of Object.values(beds)){try{b.src.stop();b.src.disconnect();b.gain.disconnect();b.pan?.disconnect();}catch(_){}}
+    voices.clear();beds=Object.create(null);
+    if(ac){master.disconnect();limiter.disconnect();meter.disconnect();ac.close().catch(()=>{});}
+    ac=null;bank=null;unlocked=false;
+  }
+  function probe(){
+    const a=meter?new Float32Array(meter.fftSize):new Float32Array(1);
+    meter?.getFloatTimeDomainData(a);
+    let peak=0,ss=0;for(const z of a){peak=Math.max(peak,Math.abs(z));ss+=z*z;}
+    return {state:ac?.state||'not-created',muted,unlocked,voices:voices.size,peakVoices,loopBeds:Object.keys(beds).length,initMs,peak,rms:Math.sqrt(ss/a.length),events:{...counters}};
+  }
+  if(button)listen(button,'click',e=>{e.stopPropagation();toggle();});
+  syncButton();
+  if(new URLSearchParams(location.search).has('audit'))window.pocketAudioAudit={probe};
+  return {init,event,pause,resume,toggle,dispose,count:()=>voices.size};
+})();
+
+/* ──────────────── 三维软体节点与体积约束笼 ──────────────── */
+
+const nodes = [];
+const ballNodes = [];
+const cells = [];
+const wings = [];
+const wingLinks = [];
+const colliders = [];
+const fragments = [];
+
+function makePoint(x,y,z,kind,r,mass=1){
+  const p = {
+    X:x,Y:y,Z:z,x,y,z,
+    ox:x,oy:y,oz:z,
+    vx:0,vy:0,vz:0,
+    kind,r,w:mass,
+    active:true,free:null,owner:null,
+    used:0,orig:null,
+    u:0,v:0,
+    wing:null,
+    g:kind===0?new Float32Array(9):null,
+    gw:0,
+    parallel:0,width:0,twist:0
+  };
+  nodes.push(p);
+  if(kind===0) ballNodes.push(p);
+  return p;
+}
+
+function restDistance(a,b){
+  return hypot(b.X-a.X,b.Y-a.Y,b.Z-a.Z);
+}
+
+function projectEdge(a,b,len,k){
+  const x=b.x-a.x, y=b.y-a.y, z=b.z-a.z;
+  const d=sqrt(x*x+y*y+z*z);
+
+  if(d<1e-7) return 0;
+
+  const error=d-len;
+  const f=k*clamp(error,-.105,.105)/(d*(a.w+b.w));
+
+  a.x+=x*f*a.w; a.y+=y*f*a.w; a.z+=z*f*a.w;
+  b.x-=x*f*b.w; b.y-=y*f*b.w; b.z-=z*f*b.w;
+
+  return abs(error)/max(.025,len);
+}
+
+const cornerSigns = Array.from({length:8},(_,i)=>[
+  i&1?1:-1,i&2?1:-1,i&4?1:-1
+]);
+
+const cellPairs = [];
+
+for(let i=0;i<8;i++){
+  for(let j=i+1;j<8;j++){
+    const mask=i^j;
+    const count=(mask&1)+((mask>>1)&1)+((mask>>2)&1);
+    cellPairs.push([i,j,count===1?.112:count===2?.044:.029]);
+  }
+}
+
+function volume(c,k){
+  const p=c.p;
+  const e=c.E;
+  const g=c.D;
+
+  e.fill(0);
+
+  for(let i=0;i<8;i++){
+    const q=p[i];
+    const s=cornerSigns[i];
+
+    e[0]+=q.x*s[0]; e[1]+=q.y*s[0]; e[2]+=q.z*s[0];
+    e[3]+=q.x*s[1]; e[4]+=q.y*s[1]; e[5]+=q.z*s[1];
+    e[6]+=q.x*s[2]; e[7]+=q.y*s[2]; e[8]+=q.z*s[2];
+  }
+
+  for(let i=0;i<9;i++) e[i]*=.25;
+
+  for(let i=0;i<9;i+=3){
+    const b=(i+3)%9, d=(i+6)%9;
+    g[i]=e[b+1]*e[d+2]-e[b+2]*e[d+1];
+    g[i+1]=e[b+2]*e[d]-e[b]*e[d+2];
+    g[i+2]=e[b]*e[d+1]-e[b+1]*e[d];
+  }
+
+  const current=e[0]*g[0]+e[1]*g[1]+e[2]*g[2];
+
+  if(k>0){
+    let denominator=0;
+    for(let i=0;i<9;i++) denominator+=g[i]*g[i];
+
+    const f=.25*clamp(
+      (c.V0-current)*k/(denominator*.5+1e-8),-2.4,2.4
+    );
+
+    for(let i=0;i<8;i++){
+      const q=p[i];
+      const s=cornerSigns[i];
+
+      q.x+=(s[0]*g[0]+s[1]*g[3]+s[2]*g[6])*f;
+      q.y+=(s[0]*g[1]+s[1]*g[4]+s[2]*g[7])*f;
+      q.z+=(s[0]*g[2]+s[1]*g[5]+s[2]*g[8])*f;
+    }
+  }
+  return current;
+}
+
+function sphereMap(x,y,z){
+  const a=x*sqrt(max(0,1-y*y*.5-z*z*.5+y*y*z*z/3));
+  const b=y*sqrt(max(0,1-z*z*.5-x*x*.5+z*z*x*x/3));
+  const c=z*sqrt(max(0,1-x*x*.5-y*y*.5+x*x*y*y/3));
+
+  const xx=a*cos(.22)+c*sin(.22);
+  const zz=c*cos(.22)-a*sin(.22);
+
+  return [
+    xx*cos(.13)-b*sin(.13),
+    xx*sin(.13)+b*cos(.13),
+    zz
+  ];
+}
+
+function relief(x,y,z){
+  const lat=.957*y+.257*z-.134*x+.043*x*x;
+  const index=clamp(floor((.183-lat)/.177+.5),0,5);
+  const d=lat-.183+.177*index;
+  const cap=.221*x+.774*y+.593*z-.751;
+
+  return .0092*exp(-d*d/.00105)
+       + .0065*exp(-cap*cap/.00059)
+       - .0027*exp(-(d+.054)*(d+.054)/.00023);
+}
+
+function buildFace(c,bit,positive,neighbor){
+  const a=positive?bit:0;
+  const other=bit===1?[2,4]:bit===2?[1,4]:[1,2];
+
+  const ids=[a,a|other[0],a|other[1],a|other[0]|other[1]];
+
+  const outer=neighbor<0;
+  const steps=outer?16:6;
+  const data=new Float32Array((steps+1)*(steps+1)*8);
+  let at=0;
+
+  for(let j=0;j<=steps;j++){
+    for(let i=0;i<=steps;i++){
+      const u=i/steps,v=j/steps;
+      const w=[(1-u)*(1-v),u*(1-v),(1-u)*v,u*v];
+
+      let x=0,y=0,z=0;
+      let gx=0,gy=0,gz=0;
+
+      for(let n=0;n<4;n++){
+        const p=c.home[ids[n]];
+        x+=(p.X-Cx)*w[n]; y+=(p.Y-Cy)*w[n]; z+=p.Z*w[n];
+        gx+=p.gx*w[n]; gy+=p.gy*w[n]; gz+=p.gz*w[n];
+      }
+
+      const length=sqrt(x*x+y*y+z*z);
+      const divisor=max(length,1e-7);
+      const qx=x/divisor,qy=y/divisor,qz=z/divisor;
+
+      const fade=outer?1:smooth(.78,1,max(abs(gx),abs(gy),abs(gz)));
+      const irregular=outer?0:
+        .037*sin(PI*u)*sin(PI*v)*
+        (sin(gx*25+gy*31+gz*8)+.45*sin(gz*47-gx*21));
+
+      const offset=(R-length+relief(qx,qy,qz))*fade+irregular;
+
+      data[at++]=w[0]; data[at++]=w[1];
+      data[at++]=w[2]; data[at++]=w[3];
+      data[at++]=qx; data[at++]=qy;
+      data[at++]=qz; data[at++]=offset;
+    }
+  }
+
+  return {ids,outer,neighbor,steps,data};
+}
+
+const N=4;
+const grid=[];
+const gIndex=(i,j,k)=>i+(N+1)*(j+(N+1)*k);
+
+for(let k=0;k<=N;k++){
+  for(let j=0;j<=N;j++){
+    for(let i=0;i<=N;i++){
+      const x=2*i/N-1+(i>0&&i<N?signed()*.075:0);
+      const y=2*j/N-1+(j>0&&j<N?signed()*.075:0);
+      const z=2*k/N-1+(k>0&&k<N?signed()*.075:0);
+
+      const q=sphereMap(x,y,z);
+      const p=makePoint(Cx+R*q[0],Cy+R*q[1],R*q[2],0,.014);
+
+      p.gx=x; p.gy=y; p.gz=z;
+      grid[gIndex(i,j,k)]=p;
+    }
+  }
+}
+
+for(let k=0;k<N;k++){
+  for(let j=0;j<N;j++){
+    for(let i=0;i<N;i++){
+      const home=[];
+
+      for(let q=0;q<8;q++){
+        const p=grid[gIndex(i+(q&1),j+((q>>1)&1),k+((q>>2)&1))];
+        home.push(p);
+        p.used++;
+      }
+
+      const clones=home.map(p=>{
+        const q=makePoint(p.X,p.Y,p.Z,0,.018);
+        q.active=false;
+        q.orig=p;
+        return q;
+      });
+
+      const c={
+        id:cells.length,kind:0,home,clones,p:home,
+        E:new Float64Array(9),D:new Float64Array(9),
+        normal:new Float64Array(9),
+        lengths:new Float32Array(cellPairs.length),
+        faces:[],loose:false,stress:0,age:0,
+        i,j,k,spin:0
+      };
+
+      for(const p of home) if(!p.owner) p.owner=c;
+      for(const p of clones) p.owner=c;
+
+      c.V0=volume(c,0);
+      c.E0=new Float64Array(c.E);
+
+      for(let l=0;l<cellPairs.length;l++){
+        const pair=cellPairs[l];
+        c.lengths[l]=restDistance(home[pair[0]],home[pair[1]]);
+      }
+
+      const id=c.id;
+      c.faces.push(buildFace(c,1,false,i===0?-1:id-1));
+      c.faces.push(buildFace(c,1,true,i===N-1?-1:id+1));
+      c.faces.push(buildFace(c,2,false,j===0?-1:id-N));
+      c.faces.push(buildFace(c,2,true,j===N-1?-1:id+N));
+      c.faces.push(buildFace(c,4,false,k===0?-1:id-N*N));
+      c.faces.push(buildFace(c,4,true,k===N-1?-1:id+N*N));
+
+      cells.push(c);
+
+      const proxy={
+        cell:c,p:home,r:clamp(Math.cbrt(abs(c.V0))*.62,.095,.174),
+        kind:0,x:0,y:0,z:0,vx:0,vy:0,vz:0,
+        free:null,inv:0
+      };
+
+      c.proxy=proxy;
+      colliders.push(proxy);
+    }
+  }
+}
+
+/* ─────────────── 独立的金属翼骨及柔性翼片 ─────────────── */
+
+function cubic(a,b,c,d,t){
+  const s=1-t;
+  return [
+    s*s*s*a[0]+3*s*s*t*b[0]+3*s*t*t*c[0]+t*t*t*d[0],
+    s*s*s*a[1]+3*s*s*t*b[1]+3*s*t*t*c[1]+t*t*t*d[1],
+    s*s*s*a[2]+3*s*s*t*b[2]+3*s*t*t*c[2]+t*t*t*d[2]
+  ];
+}
+
+function link(a,b,k,owner=null,cross=false){
+  const l=restDistance(a,b);
+  if(l>.001){
+    wingLinks.push({a,b,l,k,owner,cross});
+  }
+}
+
+function tangent(points,j,first,last){
+  const a=points[max(first,j-1)];
+  const b=points[min(last,j+1)];
+  return unit(b.x-a.x,b.y-a.y,b.z-a.z);
+}
+
+function basisFor(t){
+  let l=hypot(t[0],t[1]);
+  if(l<.0001) l=.0001;
+
+  const a=[-t[1]/l,t[0]/l,0];
+  if(abs(t[2])>.9999){ a[0]=1; a[1]=0; }
+
+  const b=[
+    t[1]*a[2]-t[2]*a[1],
+    t[2]*a[0]-t[0]*a[2],
+    t[0]*a[1]-t[1]*a[0]
+  ];
+
+  return [a,b];
+}
+
+const M=6;
+
+function makeWing(kind){
+  const left=kind===1;
+  const count=left?36:33;
+  const axis=left ? unit(-.63,.755,.18) : unit(.49,.68,.54);
+
+  const start=[
+    Cx+axis[0]*(R+.032),
+    Cy+axis[1]*(R+.032),
+    axis[2]*(R+.032)
+  ];
+
+  const end=left ? [-.635,1.187,-.035] : [1.454,1.119,-.023];
+
+  const a=left ? [-1.49,.224,.082] : [.827,.081,.236];
+  const b=left ? [-1.749,.972,-.096] : [1.174,.435,.044];
+
+  const d=left ? [-1.019,.144,.224] : [1.238,-.093,.185];
+  const e=left ? [-.838,.407,.164] : [1.502,.036,.112];
+
+  const lead=t=>cubic(start,a,b,end,t);
+  const tail=t=>cubic(start,d,e,end,t);
+
+  const surface=(t,u)=>{
+    t=clamp(t,0,1);
+    const p=lead(t),q=tail(t);
+    const bow=sin(PI*u)*sin(PI*t);
+
+    return [
+      mix(p[0],q[0],u)+(left?.012:-.013)*bow,
+      mix(p[1],q[1],u)-.018*bow,
+      mix(p[2],q[2],u)+(.071+.019*sin(t*8))*bow
+    ];
+  };
+
+  const wing={
+    kind,count,axis,start,spine:[],feathers:[],
+    delta:[0,0,0],anchors:[],loose:false
+  };
+
+  let weightSum=0;
+  for(const p of grid){
+    const dd=(p.X-start[0])**2+(p.Y-start[1])**2+(p.Z-start[2])**2;
+    const w=exp(-dd/.046);
+    if(w>.025){
+      wing.anchors.push({p,w});
+      weightSum+=w;
+    }
+  }
+  for(const item of wing.anchors) item.w/=weightSum;
+
+  for(let i=0;i<=count;i++){
+    const t=i/count;
+    const q=lead(t);
+
+    const p=makePoint(q[0],q[1],q[2],kind,.026-.009*t,.56);
+    p.u=t; p.v=0; p.wing=wing; p.owner=wing;
+    wing.spine.push(p);
+
+    if(i>0) link(p,wing.spine[i-1],left?.76:.71);
+    if(i>1) link(p,wing.spine[i-2],left?.28:.23);
+    if(i>3) link(p,wing.spine[i-4],left?.089:.068);
+
+    colliders.push({
+      cell:null,p:[p],r:p.r,kind,x:0,y:0,z:0,
+      vx:0,vy:0,vz:0,free:null,inv:0
+    });
+  }
+
+  for(let i=1;i<count;i++){
+    const t=i/count;
+    const f={
+      kind,wing,i,t,p:[wing.spine[i]],
+      cut:M+1,loose:false,stress:0,
+      piece:null,frame:[],isFeather:true
+    };
+
+    for(let j=1;j<=M;j++){
+      const u=j/M;
+      const q=surface(t,u);
+      const p=makePoint(q[0],q[1],q[2],kind,.026,1.13);
+
+      p.u=t; p.v=u; p.wing=wing; p.owner=f;
+      f.p.push(p);
+
+      link(p,f.p[j-1],left?.61:.55,f);
+      if(j>1) link(p,f.p[j-2],left?.153:.118,f);
+      if(j>2) link(p,f.p[j-3],left?.054:.041,f);
+
+      colliders.push({
+        cell:null,p:[p],r:.027,kind,x:0,y:0,z:0,
+        vx:0,vy:0,vz:0,free:null,inv:0
+      });
+    }
+
+    for(let j=0;j<=M;j++){
+      const u=j/M;
+      const q0=surface(t-.485/count,u);
+      const q1=surface(t+.485/count,u);
+      const w=[q1[0]-q0[0],q1[1]-q0[1],q1[2]-q0[2]];
+
+      const tang=tangent(f.p,j,0,M);
+      const [side,norm]=basisFor(tang);
+
+      const par=w[0]*tang[0]+w[1]*tang[1]+w[2]*tang[2];
+      const across=w[0]*side[0]+w[1]*side[1]+w[2]*side[2];
+      const normal=w[0]*norm[0]+w[1]*norm[1]+w[2]*norm[2];
+
+      const width=max(.007,hypot(across,normal));
+      const tilt=clamp(Math.atan2(normal,max(.004,across)),-.78,.78);
+
+      f.frame.push({
+        par,width,
+        tilt:tilt+.062*sin(i*1.6)+.05*cos(t*11+u*2)
+      });
+
+      if(j>0){
+        f.p[j].r=clamp(width*.48,.017,.043);
+      }
+    }
+
+    if(wing.feathers.length){
+      const prev=wing.feathers[wing.feathers.length-1];
+
+      for(let j=1;j<=M;j++){
+        link(f.p[j],prev.p[j],(.032+.021*(1-j/M))*(left?1:.85),f,true);
+        if(j<M) link(f.p[j],prev.p[j+1],.012,f,true);
+      }
+    }
+
+    wing.feathers.push(f);
+  }
+
+  wings.push(wing);
+}
+
+makeWing(1);
+makeWing(2);
+
+function updateRoot(wing,project){
+  let x=0,y=0,z=0,total=0;
+
+  for(const item of wing.anchors){
+    const p=item.p;
+    if(!p.active) continue;
+
+    x+=(p.x-p.X)*item.w;
+    y+=(p.y-p.Y)*item.w;
+    z+=(p.z-p.Z)*item.w;
+    total+=item.w;
+  }
+
+  if(total>.0001){
+    x/=total; y/=total; z/=total;
+  }
+
+  wing.delta[0]=x;
+  wing.delta[1]=y;
+  wing.delta[2]=z;
+
+  if(!project) return;
+
+  const root=wing.spine[0];
+  const dx=wing.start[0]+x-root.x;
+  const dy=wing.start[1]+y-root.y;
+  const dz=wing.start[2]+z-root.z;
+
+  root.x+=dx*.83; root.y+=dy*.83; root.z+=dz*.83;
+
+  for(const item of wing.anchors){
+    const p=item.p;
+    if(!p.active) continue;
+    p.x-=dx*item.w*.14;
+    p.y-=dy*item.w*.14;
+    p.z-=dz*item.w*.14;
+  }
+}
+
+/* ────────────────── 双面弹性薄膜与热封边 ────────────────── */
+
+const FX=52, FY=46, FW=FX+1, FH=FY+1, FS=FW*FH;
+const DX=2*BX/FX, DY=2*BY/FY;
+
+function field(){
+  return {a:new Float32Array(FS),v:new Float32Array(FS)};
+}
+
+const film={
+  rx:new Float32Array(FS),ry:new Float32Array(FS),
+  u:new Float32Array(FS),v:new Float32Array(FS),
+  front0:new Float32Array(FS),back0:new Float32Array(FS),
+  puff:new Float32Array(FS),
+  x:field(),y:field(),front:field(),back:field(),
+  fold:new Float32Array(FS),stress:new Float32Array(FS)
+};
+
+for(let j=0;j<=FY;j++){
+  for(let i=0;i<=FX;i++){
+    const k=i+j*FW;
+    const x=-BX+i*DX;
+    const y=-BY+j*DY;
+    const ex=BX-abs(x),ey=BY-abs(y);
+
+    const shape=smooth(-.017,.39,min(ex-.071,ey-.155));
+    const mound=exp(-((x-Cx)**2+(y-Cy)**2)*2.15);
+
+    film.u[k]=x; film.v[k]=y;
+    film.rx[k]=x-ROLL*y+
+      smooth(.26,0,ex)*(.014*sin(y*8.3+x*3)+.008*sin(y*19+x*2))
+      -.021*Math.sign(x)*smooth(.19,0,ey);
+
+    film.ry[k]=y+ROLL*x+
+      smooth(.26,0,ey)*(.013*sin(x*7.7+y)+.006*sin(x*22-y*3))
+      -.018*Math.sign(y)*smooth(.17,0,ex);
+
+    film.puff[k]=shape;
+    film.front0[k]=.007+shape*(.193+.336*mound+.025*sin(x*2.5+y*3.1));
+    film.back0[k]=-.007-shape*(.164+.318*mound+.018*cos(x*3.4-y*2.2));
+  }
+}
+
+function wave(f,tension,anchor,damping,cap){
+  const a=f.a,v=f.v;
+
+  for(let j=0;j<FH;j++){
+    for(let i=0;i<FW;i++){
+      const k=i+j*FW;
+      const q=a[k];
+
+      let lap=0;
+      if(i>0) lap+=a[k-1]-q;
+      if(i<FX) lap+=a[k+1]-q;
+      if(j>0) lap+=a[k-FW]-q;
+      if(j<FY) lap+=a[k+FW]-q;
+
+      v[k]=clamp(
+        (v[k]+lap*tension-anchor*q)*damping,
+        -.055,.055
+      );
+    }
+  }
+
+  for(let k=0;k<FS;k++){
+    a[k]=clamp(a[k]+v[k],-cap,cap);
+  }
+}
+
+function filmIndex(x,y){
+  let i=clamp(Math.round((x+ROLL*y+BX)/DX),0,FX);
+  let j=clamp(Math.round((y-ROLL*x+BY)/DY),0,FY);
+  const k=i+j*FW;
+
+  i=clamp(Math.round((x+ROLL*y-film.x.a[k]+BX)/DX),0,FX);
+  j=clamp(Math.round((y-ROLL*x-film.y.a[k]+BY)/DY),0,FY);
+
+  return i+j*FW;
+}
+
+function filmStroke(x,y,dx,dy,power){
+  const k=filmIndex(x,y);
+  const ix=k%FW,iy=floor(k/FW);
+  const ds=min(.08,hypot(dx,dy));
+
+  for(let j=max(0,iy-3);j<=min(FY,iy+3);j++){
+    for(let i=max(0,ix-3);i<=min(FX,ix+3);i++){
+      const n=i+j*FW;
+      const px=film.rx[n]+film.x.a[n]-x;
+      const py=film.ry[n]+film.y.a[n]-y;
+      const w=max(0,1-(px*px+py*py)/.0625)**2;
+
+      film.x.v[n]+=dx*w*.075;
+      film.y.v[n]+=dy*w*.075;
+      film.front.v[n]-=ds*w*power*.105;
+      film.stress[n]=min(1,film.stress[n]+ds*w*3);
+    }
+  }
+}
+
+function pushFilm(h){
+  if(h.edgeGrip){
+    // Drag material coordinates, not the screen position: the sealed corner
+    // follows the finger while alternating diagonal pleats pull the foil.
+    const inwardX=-Math.sign(h.startX),inwardY=-Math.sign(h.startY);
+    const isCorner=abs(h.startX)>BX*.76 && abs(h.startY)>BY*.76;
+    const edgeX=abs(h.startX)/BX>abs(h.startY)/BY;
+    const nx=isCorner?inwardX*.7071:edgeX?inwardX:0;
+    const ny=isCorner?inwardY*.7071:edgeX?0:inwardY;
+    const motionX=h.x-h.startX,motionY=h.y-h.startY;
+    const inward=max(0,motionX*nx+motionY*ny);
+    const theta=1.92*smooth(.03,.70,inward);
+    const tang=clamp(motionX*(-ny)+motionY*nx,-.29,.29);
+    const out=min(.28,max(0,-(motionX*nx+motionY*ny)));
+    const length=isCorner?.78:.63;
+    for(let k=0;k<FS;k++){
+      const ax=film.rx[k]-h.startX,ay=film.ry[k]-h.startY;
+      const along=ax*nx+ay*ny,cross=ay*nx-ax*ny;
+      const flap=clamp(length-along,0,length+.1);
+      const profile=exp(-cross*cross/(isCorner?.10:.064))*smooth(length+.1,length-.12,along);
+      if(profile<.007 || along<-.22) continue;
+      // Rigid flap rotation around a crease in a genuinely deformable mesh.
+      // The falloff fans the hinge into neighbouring film vertices.
+      const moved=flap*(1-cos(theta))*profile;
+      const lift=flap*sin(theta)*profile;
+      const wrinkle=.04*sin(cross*39+along*15)*sin(theta)*profile;
+      const tx=nx*(moved-out*profile)-ny*tang*profile;
+      const ty=ny*(moved-out*profile)+nx*tang*profile;
+      film.x.v[k]+=(tx-film.x.a[k])*.26*profile;
+      film.y.v[k]+=(ty-film.y.a[k])*.26*profile;
+      film.front.v[k]+=(lift+wrinkle-film.front.a[k])*.26*profile;
+      film.back.v[k]+=(lift+wrinkle-film.back.a[k])*.24*profile;
+      film.fold[k]=max(film.fold[k],profile);
+      film.stress[k]=max(film.stress[k],min(1,theta*.6+abs(tang)*2)*profile);
+    }
+    return;
+  }
+  const center=filmIndex(h.x,h.y);
+  const ix=center%FW,iy=floor(center/FW);
+  const radius=.305+.185*h.force;
+  const rr=radius*radius;
+
+  const tx=clamp(h.x-h.ax,-.17,.17);
+  const ty=clamp(h.y-h.ay,-.17,.17);
+
+  for(let j=max(0,iy-7);j<=min(FY,iy+7);j++){
+    for(let i=max(0,ix-7);i<=min(FX,ix+7);i++){
+      const k=i+j*FW;
+      const x=film.rx[k]+film.x.a[k]-h.x;
+      const y=film.ry[k]+film.y.a[k]-h.y;
+      const d=(x*x+y*y)/rr;
+      if(d>=1) continue;
+
+      const w=(1-d)**2;
+      const free=film.puff[k];
+      const force=h.force;
+
+      film.x.v[k]+=(tx*.62-x*.072*force-film.x.a[k])*.071*w;
+      film.y.v[k]+=(ty*.62-y*.072*force-film.y.a[k])*.071*w;
+
+      const target=-force*(.21+.19*free);
+      film.front.v[k]+=(target-film.front.a[k])*.123*w;
+      film.back.v[k]+=(force*.063-film.back.a[k])*.029*w;
+
+      const rim=4*d*(1-d);
+      film.stress[k]=max(film.stress[k],(.25*w+.64*rim)*min(1,force));
+      film.front.v[k]+=.013*rim*force;
+    }
+  }
+}
+
+function updateFilm(){
+  for(const h of hands.values()) pushFilm(h);
+
+  wave(film.x,.155,.030,.865,.91);
+  wave(film.y,.16,.031,.865,.91);
+  wave(film.front,.173,.022,.875,.79);
+  wave(film.back,.156,.026,.875,.79);
+
+  for(let k=0;k<FS;k++){
+    film.stress[k]*=.953;
+
+    film.fold[k]*=.965;
+    const seal=(1-film.puff[k])*(1-.95*film.fold[k]);
+
+    if(seal>0){
+      film.front.a[k]*=1-seal*.29;
+      film.back.a[k]*=1-seal*.29;
+      film.x.a[k]*=1-seal*.036;
+      film.y.a[k]*=1-seal*.036;
+    }
+
+    const f=film.front0[k]+film.front.a[k];
+    const b=film.back0[k]+film.back.a[k];
+
+    if(f-b<.013){
+      const overlap=(.013-f+b)*.5;
+      film.front.a[k]+=overlap;
+      film.back.a[k]-=overlap;
+    }
+  }
+}
+
+function drape(p,k){
+  const ix=k%FW,iy=floor(k/FW);
+  const ball=p.kind===0;
+  const radius=ball?.187:.089;
+  const rad2=radius*radius;
+  const span=ball?3:2;
+
+  for(let j=max(0,iy-span);j<=min(FY,iy+span);j++){
+    for(let i=max(0,ix-span);i<=min(FX,ix+span);i++){
+      const q=i+j*FW;
+      if(film.puff[q]<.014) continue;
+
+      const x=film.rx[q]+film.x.a[q]-p.x;
+      const y=film.ry[q]+film.y.a[q]-p.y;
+      const d=x*x+y*y;
+
+      if(d>rad2) continue;
+
+      const inset=d*(ball?2.2:5.2);
+      const front=p.z+p.r+.011-inset;
+      const back=p.z-p.r-.011+inset;
+
+      const df=front-film.front0[q]-film.front.a[q];
+      const db=film.back0[q]+film.back.a[q]-back;
+
+      if(df>0){
+        const correction=min(.12,df)*.72;
+        film.front.a[q]+=correction;
+        film.front.v[q]+=correction*.049;
+        film.stress[q]=min(1,film.stress[q]+correction*.47);
+      }
+
+      if(db>0){
+        const correction=min(.12,db)*.72;
+        film.back.a[q]-=correction;
+        film.back.v[q]-=correction*.049;
+      }
+    }
+  }
+}
+
+let impactEnergy=0;
+let impactX=0;
+let impactKind=0;
+let impactWall=false;
+
+function recordImpact(v,x,kind,wall){
+  if(v>impactEnergy){
+    impactEnergy=v;
+    impactX=x;
+    impactKind=kind;
+    impactWall=wall;
+  }
+}
+
+function wallHit(p,axis,bound,edge,sign){
+  const prev=axis==='x'?'ox':'oy';
+  const other=axis==='x'?'y':'x';
+  const otherPrev=axis==='x'?'oy':'ox';
+
+  const v=(p[axis]-p[prev])/DT;
+  const overlap=abs(p[axis]-bound);
+
+  p[axis]=bound;
+
+  const bounce=p.free?(p.kind===0?.31:.42):.15;
+  if(v*sign>0){
+    p[prev]=bound+v*bounce*DT;
+    const vt=(p[other]-p[otherPrev])/DT;
+    p[otherPrev]=p[other]-vt*DT*(p.free?.78:.91);
+
+    if(abs(v)>.48) recordImpact(abs(v),p.x,p.kind,true);
+  }
+
+  const field=axis==='x'?film.x:film.y;
+  field.v[edge]+=sign*min(.009,overlap*.103);
+  film.front.v[edge]+=min(.006,overlap*.07);
+  film.stress[edge]=min(1,film.stress[edge]+overlap*3);
+}
+
+function confine(p){
+  let k=filmIndex(p.x,p.y);
+  let i=k%FW,j=floor(k/FW);
+
+  const le=j*FW,ri=le+FX;
+  const bo=i,to=i+FY*FW;
+
+  const xr=p.r+.084;
+  const yr=p.r+.166;
+
+  const x0=film.rx[le]+film.x.a[le]+xr;
+  const x1=film.rx[ri]+film.x.a[ri]-xr;
+  const y0=film.ry[bo]+film.y.a[bo]+yr;
+  const y1=film.ry[to]+film.y.a[to]-yr;
+
+  if(p.x<x0) wallHit(p,'x',x0,le,-1);
+  if(p.x>x1) wallHit(p,'x',x1,ri,1);
+  if(p.y<y0) wallHit(p,'y',y0,bo,-1);
+  if(p.y>y1) wallHit(p,'y',y1,to,1);
+
+  k=filmIndex(p.x,p.y);
+
+  const f=film.front0[k]+film.front.a[k];
+  const b=film.back0[k]+film.back.a[k];
+
+  const front=p.z+p.r-f;
+  const back=b-p.z+p.r;
+  const weight=p.free?.41:.145;
+
+  if(front>0){
+    const d=min(.095,front*weight);
+    p.z-=d;
+
+    film.front.a[k]+=d*.72;
+    film.front.v[k]+=d*.076;
+
+    if(p.free && p.vz>.9){
+      recordImpact(abs(p.vz)*.42,p.x,p.kind,true);
+    }
+  }
+
+  if(back>0){
+    const d=min(.095,back*weight);
+    p.z+=d;
+
+    film.back.a[k]-=d*.72;
+    film.back.v[k]-=d*.076;
+  }
+
+  const limit=.098+film.puff[k]*.786;
+  p.z=clamp(p.z,-limit,limit);
+
+  if(p.free || abs(p.z)>.075 || p.kind!==0) drape(p,k);
+}
+
+/* ────────────────── 碎块与部件接触、碰撞 ────────────────── */
+
+function gatherColliders(){
+  for(const q of colliders){
+    if(q.cell) q.p=q.cell.p;
+
+    q.free=q.cell?(q.cell.loose?q.cell:null):q.p[0].free;
+
+    let x=0,y=0,z=0,vx=0,vy=0,vz=0;
+    for(const p of q.p){
+      x+=p.x; y+=p.y; z+=p.z;
+      vx+=p.x-p.ox; vy+=p.y-p.oy; vz+=p.z-p.oz;
+    }
+
+    const inv=1/q.p.length;
+
+    q.x=x*inv; q.y=y*inv; q.z=z*inv;
+    q.vx=vx*inv/DT; q.vy=vy*inv/DT; q.vz=vz*inv/DT;
+
+    q.inv=q.free?(q.kind===0?.66:1.35):(q.kind===0?.075:.23);
+
+    if(!q.cell) q.r=q.p[0].r;
+  }
+}
+
+function proxyMove(q,x,y,z,vx,vy,vz){
+  const amount=sqrt(x*x+y*y+z*z);
+  const multi=q.p.length>1;
+
+  for(const p of q.p){
+    let scale=1;
+
+    if(multi && amount>1e-6){
+      const along=((p.x-q.x)*x+(p.y-q.y)*y+(p.z-q.z)*z)
+        /(amount*max(q.r,.001));
+      scale=clamp(1-.23*along,.62,1.38);
+    }
+
+    const dx=x*scale,dy=y*scale,dz=z*scale;
+
+    p.x+=dx; p.y+=dy; p.z+=dz;
+    p.ox+=dx-vx*DT;
+    p.oy+=dy-vy*DT;
+    p.oz+=dz-vz*DT;
+  }
+
+  q.x+=x; q.y+=y; q.z+=z;
+  q.vx+=vx; q.vy+=vy; q.vz+=vz;
+}
+
+function collideFragments(){
+  if(!brokenCount) return;
+
+  gatherColliders();
+
+  for(let i=0;i<colliders.length;i++){
+    const a=colliders[i];
+    if(!a.free) continue;
+
+    for(let j=0;j<colliders.length;j++){
+      if(i===j) continue;
+      const b=colliders[j];
+
+      if(b.free===a.free || (b.free && j<i)) continue;
+
+      const r=a.r+b.r;
+      const x=a.x-b.x;
+      if(abs(x)>=r) continue;
+      const y=a.y-b.y;
+      if(abs(y)>=r) continue;
+      const z=a.z-b.z;
+      if(abs(z)>=r) continue;
+
+      const d2=x*x+y*y+z*z;
+      if(d2>=r*r) continue;
+
+      const d=sqrt(max(1e-10,d2));
+      const nx=d2<1e-10?1:x/d;
+      const ny=d2<1e-10?0:y/d;
+      const nz=d2<1e-10?0:z/d;
+
+      const total=a.inv+b.inv;
+      const wa=a.inv/total,wb=b.inv/total;
+      const separation=min(.049,(r-d)*.76);
+
+      const vx=a.vx-b.vx;
+      const vy=a.vy-b.vy;
+      const vz=a.vz-b.vz;
+      const vn=vx*nx+vy*ny+vz*nz;
+
+      const restitution=a.kind===0?.25:.38;
+      const impulse=vn<0?min(8,-vn*(1+restitution)):0;
+      const friction=vn<0?.126:.031;
+
+      const ix=nx*impulse-(vx-nx*vn)*friction;
+      const iy=ny*impulse-(vy-ny*vn)*friction;
+      const iz=nz*impulse-(vz-nz*vn)*friction;
+
+      proxyMove(a,
+        nx*separation*wa,ny*separation*wa,nz*separation*wa,
+        ix*wa,iy*wa,iz*wa
+      );
+
+      proxyMove(b,
+        -nx*separation*wb,-ny*separation*wb,-nz*separation*wb,
+        -ix*wb,-iy*wb,-iz*wb
+      );
+
+      if(vn<-.61) recordImpact(-vn,a.x,a.kind,false);
+    }
+  }
+}
+
+/* ────────────────────── 破裂与重新聚合 ────────────────────── */
+
+function launch(p,h,strength){
+  p.vx=clamp(p.vx*.49+(h?.vx||0)*.22+signed()*strength,-6,6);
+  p.vy=clamp(p.vy*.49+(h?.vy||0)*.21+signed()*strength*.65,-6,6);
+  p.vz=clamp(p.vz*.43+signed()*strength*.87,-5,5);
+}
+
+function fractureCell(c,h){
+  if(!c || c.loose) return null;
+
+  c.loose=true;
+  c.age=0;
+  c.spin=signed()*5;
+
+  for(let i=0;i<8;i++){
+    const a=c.home[i],b=c.clones[i];
+
+    b.active=true;
+    b.free=c;
+
+    b.x=b.ox=a.x;
+    b.y=b.oy=a.y;
+    b.z=b.oz=a.z;
+
+    b.vx=a.vx; b.vy=a.vy; b.vz=a.vz;
+    const q=pieceCenter(c.home),rx=q[0]-h.x,ry=q[1]-h.y;
+    const radial=max(.10,hypot(rx,ry));
+    launch(b,h,.34);
+    b.vx+=rx/radial*.28; b.vy+=ry/radial*.28;
+    b.vz+=.20+random()*.14;
+
+    a.used--;
+    if(a.used===0) a.active=false;
+  }
+
+  c.p=c.clones;
+  fragments.push(c);
+  brokenCount++;
+  return c;
+}
+
+function fractureFeather(f,cut,h){
+  if(!f || f.cut<=M) return null;
+
+  cut=clamp(cut,1,M-1);
+  f.cut=cut;
+
+  const piece={
+    kind:f.kind,p:f.p.slice(cut),
+    feather:f,loose:true,age:0,
+    spin:signed()*8,phase:0
+  };
+
+  f.piece=piece;
+
+  for(const p of piece.p){
+    p.free=piece;
+    launch(p,h,.34);
+  }
+
+  fragments.push(piece);
+  brokenCount++;
+  return piece;
+}
+
+function pieceCenter(p){
+  let x=0,y=0,z=0;
+  for(const q of p){
+    x+=q.x; y+=q.y; z+=q.z;
+  }
+  const k=1/p.length;
+  return [x*k,y*k,z*k];
+}
+
+function nearestFeather(wing,x,y){
+  let best=null,dist=Infinity;
+
+  for(const f of wing.feathers){
+    if(f.cut<=M) continue;
+
+    for(const p of f.p){
+      const d=(p.x-x)**2+(p.y-y)**2;
+      if(d<dist){ dist=d; best=f; }
+    }
+  }
+  return best;
+}
+
+function tear(h,load){
+  const obj=h.obj;
+
+  if(!obj || obj.loose || h.fractured) return;
+
+  let chosen=null;
+
+  if(obj.kind===0){
+    const candidates=[];
+
+    for(const c of cells){
+      if(c.loose || !c.faces.some(f=>f.outer)) continue;
+
+      const q=pieceCenter(c.p);
+      const d=(q[0]-h.x)**2+(q[1]-h.y)**2+
+        .68*(q[2]-h.hitZ)**2;
+      candidates.push({c,d:d-.16*min(1,c.stress||0)+random()*.045+(c===obj?-.30:0)});
+    }
+
+    candidates.sort((a,b)=>a.d-b.d);
+
+    // Only one exterior cell punctures. The rest of the gold shell remains joined.
+    const c=candidates[0]?.c;
+    if(c){
+      const center=pieceCenter(c.p);
+      const outer=c.faces.filter(f=>f.outer).sort((a,b)=>{
+        const am=pieceCenter(a.ids.map(i=>c.p[i])),bm=pieceCenter(b.ids.map(i=>c.p[i]));
+        return bm[2]-am[2];
+      })[0];
+      const rim=pieceCenter(outer.ids.map(i=>c.p[i]));
+      const normal=unit(rim[0]-Cx,rim[1]-Cy,max(.15,rim[2]));
+      const wx=mix(rim[0],h.x,.24),wy=mix(rim[1],h.y,.24);
+      let dx=wx-Cx,dy=wy-Cy;
+      if(hypot(dx,dy)<.14){dx=.94;dy=.36;}
+      const len=hypot(dx,dy);dx/=len;dy/=len;
+      // Route under the empty flank if a raised wing blocks the aperture's shortest exit.
+      if(dy>.12){dx=dx<0?-.95:.95;dy=-.312;}
+      // Flow towards an open tabletop region rather than a sealed bag corner.
+      if(abs(Cx+dx*(R+.29))>BX-.38 || abs(Cy+dy*(R+.29))>BY-.42){dx=.97;dy=.24;}
+      const w={x:wx,y:wy,z:rim[2],normal,dir:[dx,dy],age:0,next:.055,emitted:0,cell:c,rim:outer.ids.map(i=>c.home[i])};
+      gelWounds.push(w);
+      const away=unit(normal[0]||.3,normal[1]||.18,0);
+      chosen=fractureCell(c,{...h,vx:2.0*away[0],vy:2.0*away[1]});
+      burst={age:0,x:wx,y:wy};
+      audio.event('gel',.66,wx,0,0);
+    }
+  } else {
+    let f=obj.isFeather?obj:nearestFeather(
+      obj.wing||obj,h.x,h.y
+    );
+
+    if(f && f.cut<=M) f=nearestFeather(f.wing,h.x,h.y);
+    if(!f) return;
+
+    let cut=1,dist=Infinity;
+
+    for(let j=1;j<M;j++){
+      const p=f.p[j];
+      const d=(p.x-h.x)**2+(p.y-h.y)**2;
+      if(d<dist){ dist=d; cut=j; }
+    }
+
+    cut=clamp(cut+(random()>.5?0:-1),1,M-2);
+    chosen=fractureFeather(f,cut,h);
+
+    const neighbors=f.wing.feathers;
+    const index=neighbors.indexOf(f);
+    const spread=0;
+
+    for(let i=-spread;i<=spread;i++){
+      if(i===0) continue;
+      const other=neighbors[index+i];
+
+      if(other && other.cut>M){
+        fractureFeather(other,cut+(random()>.5?1:0),h);
+      }
+    }
+  }
+
+  if(!chosen) return;
+
+  h.obj=chosen;
+  h.fractured=true;
+  h.fatigue=0;
+
+  audio.event('break',clamp(load,.55,1.35),h.x,h.speed,h.kind);
+
+  for(const other of hands.values()){
+    if(other!==h && other.obj?.loose){
+      other.fractured=true;
+    }
+    anchorHand(other,true);
+  }
+
+  rebuildPair();
+}
+
+function emitGel(w){
+  if(coreDrops.length>=96 || w.emitted>=28) return;
+  const r=.061+random()*.017;
+  const progress=w.emitted<12?1:w.emitted<21?.72+.24*random():.26+.42*random();
+  const cross=(random()-.5)*(progress>.95?.33:.095);
+  const [nx,ny]=w.dir;
+  const angle=random()*TAU,spread=.10+.12*random();
+  coreDrops.push({x:w.x+(random()-.5)*.045,y:w.y-.027,z:w.z+.055,
+    vx:cos(angle)*spread+nx*.35,vy:sin(angle)*spread+ny*.35,vz:.13,r,age:0,wound:w,progress,cross});
+  w.emitted++; w.next=w.age+.071+.026*random();
+  if(w.emitted===1||w.emitted%4===0) audio.event('gel',Math.max(.13,.38*(1-w.age/4)),w.x,.3,0);
+}
+
+function stepBurst(){
+  if(burst){
+    burst.age+=DT;
+    const rad=.09+burst.age*1.4;
+    if(burst.age<.24) for(let k=0;k<FS;k++){
+      const d=hypot(film.rx[k]+film.x.a[k]-burst.x,film.ry[k]+film.y.a[k]-burst.y);
+      const band=exp(-((d-rad)**2)/.009)*exp(-burst.age*8);
+      if(band<.012) continue;
+      film.front.v[k]+=.010*band;
+      film.stress[k]=max(film.stress[k],band*.75);
+    }
+    if(burst.age>.35) burst=null;
+  }
+
+  for(const w of gelWounds){
+    w.age+=DT;
+    // Keep the capsule aperture registered to the deformed outer surface.
+    const rim=pieceCenter(w.rim.map(p=>p.active?p:{x:p.X,y:p.Y,z:p.Z}));
+    w.x=mix(w.x,rim[0],.065);w.y=mix(w.y,rim[1],.065);w.z=mix(w.z,rim[2],.065);
+    if(w.age>w.next && w.emitted<28) emitGel(w);
+  }
+
+  // Cohesive, viscous drops retain volume and adhere to one another.
+  for(let i=0;i<coreDrops.length;i++){
+    const a=coreDrops[i];a.age+=DT;
+    a.vz-=1.18*DT;
+    const [nx,ny]=a.wound.dir;
+    const endX=Cx+nx*(R+.45)-ny*a.cross,endY=Cy+ny*(R+.45)+nx*a.cross;
+    const targetX=mix(a.wound.x,endX,a.progress),targetY=mix(a.wound.y,endY,a.progress);
+    // Pressure-fed, viscous advection along a continuous trail, then stop on tabletop.
+    const pressure=max(2.9,7.2*exp(-a.age*.20));
+    a.vx+=(targetX-a.x)*pressure*DT;a.vy+=(targetY-a.y)*pressure*DT;
+    const sx=a.x-Cx,sy=a.y-Cy,sd=hypot(sx,sy);
+    if(sd<R+.03 && a.age<3){const down=max(.06,sd);a.vx+=sx/down*.85*DT;a.vy+=sy/down*.85*DT;}
+    const ox=a.x-a.wound.x,oy=a.y-a.wound.y,dist=max(.045,hypot(ox,oy));
+    if(a.age<1.35){const pressure=.68*(1-a.age/1.35)*max(0,1-dist/.42)*DT; a.vx+=ox/dist*pressure;a.vy+=oy/dist*pressure;}
+    for(let j=i+1;j<coreDrops.length;j++){
+      const b=coreDrops[j],dx=b.x-a.x,dy=b.y-a.y,dz=b.z-a.z;
+      const d=max(.001,hypot(dx,dy,dz)),rr=(a.r+b.r);
+      if(d>rr*1.75) continue;
+      const k=clamp((d-rr*.72)*21,-2.1,2.1)*DT/d;
+      a.vx+=dx*k;a.vy+=dy*k;a.vz+=dz*k;
+      b.vx-=dx*k;b.vy-=dy*k;b.vz-=dz*k;
+      const thick=.034;
+      for(const axis of ['vx','vy','vz']){const avg=(a[axis]+b[axis])*.5;a[axis]=mix(a[axis],avg,thick);b[axis]=mix(b[axis],avg,thick);}
+    }
+    a.vx*=.990;a.vy*=.990;a.vz*=.961;
+    a.x+=a.vx*DT;a.y+=a.vy*DT;a.z+=a.vz*DT;
+    const idx=filmIndex(a.x,a.y),iX=idx%FW,iY=floor(idx/FW);
+    const le=iY*FW,ri=le+FX,bo=iX,to=iX+FY*FW;
+    const xl=film.rx[le]+film.x.a[le]+a.r+.09,xr=film.rx[ri]+film.x.a[ri]-a.r-.09;
+    const yb=film.ry[bo]+film.y.a[bo]+a.r+.17,yt=film.ry[to]+film.y.a[to]-a.r-.17;
+    const xx=clamp(a.x,xl,xr),yy=clamp(a.y,yb,yt);
+    if(xx!==a.x)a.vx*=-.14;
+    if(yy!==a.y){a.vy*=-.09;a.vx*=.91;}
+    a.x=xx;a.y=yy;
+    const z=filmIndex(a.x,a.y),front=film.front0[z]+film.front.a[z],back=film.back0[z]+film.back.a[z];
+    const gap=max(.012,(front-back)*.46);
+    // The pink fill rides the gold's top before spreading onto the table.
+    // The puncture itself is excluded; it must flow out through that aperture.
+    const local=hypot(a.x-a.wound.x,a.y-a.wound.y);
+    const goldR=hypot(a.x-Cx,a.y-Cy);
+    const floorZ=goldR<R*.96 && local>.075 ? sqrt(max(0,R*R-goldR*goldR))*.81+a.r*.3 : back+min(a.r,gap);
+    const hi=front-min(a.r,gap),lo=min(hi,max(back+min(a.r,gap),floorZ));
+    const zz=clamp(a.z,lo,hi);
+    if(zz!==a.z){if(!a.foleyContact&&Math.abs(a.vz)>.18&&a.age>.08){a.foleyContact=true;audio.event('drop',Math.min(.46,.15+Math.abs(a.vz)*.37),a.x,Math.abs(a.vz),0);}a.vz*=-.08;a.vx*=.986;a.vy*=.99;}
+    a.z=zz;
+    const bed=lo;
+    a.squeeze=min(1,gap/a.r,(goldR>R?.43:.71)+.29*smooth(0,a.r*.6,a.z-bed));
+    if(a.z<bed+.01){a.vx*=.991;a.vy*=.991;}
+  }
+}
+
+function restoreAssembly(){
+  burst=null;coreDrops.length=0;gelWounds.length=0;
+  for(const c of cells){
+    if(!c.loose) continue;
+
+    for(let i=0;i<8;i++){
+      const p=c.home[i];
+      const clone=c.clones[i];
+
+      p.used++;
+      p.active=true;
+
+      clone.active=false;
+      clone.free=null;
+      clone.vx=clone.vy=clone.vz=0;
+    }
+    c.loose=false;
+    c.p=c.home;
+    c.stress=0;
+  }
+
+  for(const wing of wings){
+    for(const f of wing.feathers){
+      f.cut=M+1;
+      f.piece=null;
+      f.stress=0;
+    }
+  }
+
+  for(const p of nodes){
+    if(p.orig) continue;
+
+    p.active=true;
+    p.free=null;
+
+    p.x=p.ox=p.X;
+    p.y=p.oy=p.Y;
+    p.z=p.oz=p.Z;
+
+    p.vx=p.vy=p.vz=0;
+  }
+
+  fragments.length=0;
+  brokenCount=0;
+  replayCount++;
+  setPhase('settle');
+}
+
+function replay(){
+  burst=null;
+  for(const h of [...hands.values()]) finishHand(h,true);
+  pairGrip=null;
+
+  if(phase!=='replay'){if(brokenCount||coreDrops.length)audio.event('reset',.55,Cx,0,0);setPhase('replay');}
+
+  lastTap=null;
+  wake();
+}
+
+function reassembleStep(){
+  const t=smooth(.035,.91,phaseTime);
+  const a=.012+t*t*.36;
+
+  for(const p of nodes){
+    if(!p.active) continue;
+
+    const home=p.orig;
+
+    const tx=home && home.active?mix(home.x,p.X,t):p.X;
+    const ty=home && home.active?mix(home.y,p.Y,t):p.Y;
+    const tz=home && home.active?mix(home.z,p.Z,t):p.Z;
+
+    const k=p.free?a:a*.49;
+    p.x+=(tx-p.x)*k;
+    p.y+=(ty-p.y)*k;
+    p.z+=(tz-p.z)*k;
+  }
+
+  if(phaseTime>.98) restoreAssembly();
+}
+
+/* ────────── 捕获实际输入轨迹，保持手势切换连续性 ────────── */
+
+let lastTap=null;
+let keyboardGrip=null;
+
+function anchorHand(h,rebase){
+  h.ax=h.x;
+  h.ay=h.y;
+  h.baseForce=rebase?h.force:0;
+  h.pins=[];
+
+  if(!h.obj) return;
+
+  const loose=h.obj.loose;
+  const source=loose?h.obj.p:nodes;
+  const radius=h.kind===0?.82:.40;
+  const rr=radius*radius;
+  let best=null,bestD=Infinity;
+
+  for(const p of source){
+    if(!p.active || p.kind!==h.kind) continue;
+    if(loose ? p.free!==h.obj : p.free!==null) continue;
+
+    const dx=p.x-h.x,dy=p.y-h.y;
+    const dz=p.z-h.hitZ;
+    const d=dx*dx+dy*dy;
+
+    if(d+dz*dz*.18<bestD){
+      bestD=d+dz*dz*.18;
+      best=p;
+    }
+
+    const w=loose?1:exp(-d*2.16/rr-dz*dz*(h.kind===0?2.04:3.4));
+
+    if(w<.022) continue;
+
+    h.pins.push({
+      p,x:p.x,y:p.y,z:p.z,
+      u:dx,v:dy,w
+    });
+  }
+
+  if(!h.pins.length && best){
+    h.pins.push({
+      p:best,x:best.x,y:best.y,z:best.z,
+      u:best.x-h.x,v:best.y-h.y,w:1
+    });
+  }
+}
+
+function rebuildPair(){
+  pairGrip=null;
+  if(hands.size!==2) return;
+
+  const [a,b]=[...hands.values()];
+  if(!a.obj || !b.obj) return;
+  const x=(a.x+b.x)*.5;
+  const y=(a.y+b.y)*.5;
+  const l=hypot(b.x-a.x,b.y-a.y);
+
+  if(l<.042) return;
+
+  const nx=(b.x-a.x)/l,ny=(b.y-a.y)/l;
+  const pins=[];
+
+  for(const p of nodes){
+    if(!p.active) continue;
+
+    const dx=p.x-x,dy=p.y-y;
+    const u=dx*nx+dy*ny;
+    const v=dy*nx-dx*ny;
+
+    const end=max(0,abs(u)-l*.5);
+    const w=exp(-(end*end+v*v)/.34);
+
+    if(w>.023) pins.push({p,u,v,z:p.z,w});
+  }
+
+  pairGrip={a,b,l,nx,ny,pins};
+}
+
+function solvePair(){
+  const q=pairGrip;
+  if(!q) return;
+
+  const {a,b}=q;
+  const x=(a.x+b.x)*.5;
+  const y=(a.y+b.y)*.5;
+
+  const dx=b.x-a.x,dy=b.y-a.y;
+  const len=hypot(dx,dy);
+
+  const nx=len>.033?dx/len:q.nx;
+  const ny=len>.033?dy/len:q.ny;
+
+  const ratio=clamp(len/q.l,.28,1.58);
+  const compensate=clamp(1/Math.pow(ratio,.29),.72,1.44);
+
+  a.pinch=b.pinch=max(0,1-len/q.l);
+
+  for(const item of q.pins){
+    const p=item.p;
+    if(!p.active) continue;
+
+    const u=item.u*ratio;
+    const v=item.v*compensate;
+
+    const tx=x+nx*u-ny*v;
+    const ty=y+ny*u+nx*v;
+    const tz=item.z*(1+.21*(1-ratio));
+
+    const k=.089*item.w;
+
+    p.x+=clamp((tx-p.x)*k,-.055,.055);
+    p.y+=clamp((ty-p.y)*k,-.055,.055);
+    p.z+=clamp((tz-p.z)*k*.66,-.044,.044);
+  }
+}
+
+function solveHand(h){
+  const ux=h.x-h.ax,uy=h.y-h.ay,dist=hypot(ux,uy);
+  const reach=h.obj?.loose?2.3:h.kind===0?.66:.76;
+  const gain=dist>1e-6?reach*Math.tanh(dist/reach)/dist:1;
+  const dx=ux*gain,dy=uy*gain;
+  const force=h.force-h.baseForce;
+  const ball=h.kind===0;
+  const loose=h.obj?.loose;
+
+  for(const item of h.pins){
+    const p=item.p;
+    if(!p.active) continue;
+
+    let tx=item.x+dx,ty=item.y+dy,tz=item.z;
+
+    if(ball){
+      const lip=1-exp(-(item.u*item.u+item.v*item.v)/.065);
+      tx+=item.u*(.19+.22*lip)*force;
+      ty+=item.v*(.14+.15*lip)*force;
+
+      const front=clamp((item.z+.14)/.68,0,1);
+      tz-=force*(loose?.124:.08+.435*front);
+    } else {
+      if(!loose && p.wing){
+        const root=p.wing.spine[0],rx=item.x-root.x,ry=item.y-root.y;
+        const length=max(.08,hypot(rx,ry)),ax=rx/length,ay=ry/length;
+        const fold=clamp((-ux*ax-uy*ay)*2.25,-.90,1.45);
+        const twist=clamp((uy*ax-ux*ay)*1.28,-.72,.72);
+        const bend=fold*clamp(p.u,.12,1);
+        tx=root.x+rx*cos(bend)-ay*twist*p.v*.22;
+        ty=root.y+ry*cos(bend)+ax*twist*p.v*.22;
+        tz=item.z+length*sin(bend)*.74+twist*p.v*.18-force*.18;
+      } else {
+        tx+=item.u*.086*force;
+        ty-=item.v*.239*force;
+        tz-=force*.104;
+      }
+    }
+
+    const k=(loose?.35:ball?.239:h.kind===1?.285:.324)*item.w;
+
+    p.x+=clamp((tx-p.x)*k,-.078,.078);
+    p.y+=clamp((ty-p.y)*k,-.078,.078);
+    p.z+=clamp((tz-p.z)*k,-.071,.071);
+  }
+}
+
+function handDynamics(h){
+  h.age+=DT;
+
+  const elapsed=(performance.now()-h.motionAt)*.001;
+  const attenuation=exp(-max(0,elapsed-.031)*23);
+  h.speed=hypot(h.vx,h.vy)*attenuation;
+
+  const long=smooth(.22,1.14,h.age);
+  const target=clamp(
+    .203+.522*h.raw+.607*long+min(.21,h.speed*.023),
+    .14,1.17
+  );
+
+  const prev=h.force;
+  h.force+=(target-h.force)*.284;
+
+  const forceRate=abs(h.force-prev)/DT;
+  h.fatigue+=DT*max(0,h.force-.65)*2.86;
+  h.pinch=0;
+
+  const soundPower=clamp(
+    forceRate*.092+h.speed*.102+h.force*.086,0,1.15
+  );
+
+  if(h.speed>.073 || forceRate>.39){
+    audio.event('film',soundPower*.92,h.x,h.speed,h.kind);
+
+    if(h.obj){
+      audio.event(
+        h.kind===0?'clay':'wing',
+        soundPower*(.54+.62*h.force),
+        h.x,h.speed,h.kind
+      );
+    }
+  }
+}
+
+function damageHand(h){
+  if(!h.obj || h.obj.loose || h.fractured) return;
+
+  // A stationary local pressure is intentional; sliding resets the dwell clock.
+  if(h.dwellX===undefined){h.dwellX=h.x;h.dwellY=h.y;h.dwell=0;h.dwellWall=performance.now();}
+  const dist=hypot(h.x-h.dwellX,h.y-h.dwellY);
+  if(dist>.11){h.dwellX=h.x;h.dwellY=h.y;h.dwell=0;h.dwellWall=performance.now();}
+  else h.dwell+=DT;
+  const wall=(performance.now()-h.dwellWall)*.001;
+  const effective=max(h.dwell,min(wall,h.dwell+1.65));
+  h.crushLoad=clamp(effective/2.4,0,1);
+  if(h.force>.73 && effective>=2.4 && h.dwell>.66) tear(h,1.05);
+}
+
+function screenPoint(e){
+  return {
+    x:(e.clientX-layout.left-layout.side*.5)/layout.scale,
+    y:-(e.clientY-layout.top-layout.side*.5)/layout.scale
+  };
+}
+
+function readPressure(e){
+  if(e.pointerType==='mouse') return .46;
+
+  const reported=e.pressure>0?e.pressure:.48;
+  const contact=clamp(((e.width||1)+(e.height||1)-16)/90,0,.19);
+
+  return clamp(reported+contact,.08,1);
+}
+
+function beginHand(id,x,y,pressure,kind='touch',stamp=performance.now()){
+  if(hands.size>=2 || hands.has(id)) return;
+  if(abs(x)>BX+.075 || abs(y)>BY+.075) return;
+
+  const hit=pick(x,y,kind==='mouse'?.065:.122);
+
+  const h={
+    id,x,y,startX:x,startY:y,
+    ax:x,ay:y,age:0,force:.135,baseForce:0,raw:pressure,
+    vx:0,vy:0,speed:0,travel:0,fatigue:0,pinch:0,
+    motionAt:performance.now(),sampleStamp:stamp,
+    obj:hit?.obj||null,
+    hitZ:hit?.z??.12,
+    kind:hit?.obj?.kind??0,
+    pins:[],ending:false,fractured:false,
+    multi:hands.size>0,keyboard:kind==='keyboard'
+  };
+
+  h.edgeGrip=!hit && max(abs(x)/BX,abs(y)/BY)>.76;
+  if(hands.size===1){
+    for(const current of hands.values()){
+      current.multi=true;
+      anchorHand(current,true);
+    }
+  }
+
+  hands.set(id,h);
+  anchorHand(h,false);
+  rebuildPair();
+
+  setPhase('dragging');
+  filmStroke(x,y,0,.012,pressure);
+
+  audio.event('film',.41,x,0,h.kind);
+  if(h.obj) audio.event(h.kind===0?'clay':'wing',.33,x,0,h.kind);
+
+  if(audit) audit.beginInteraction();
+
+  wake();
+  return h;
+}
+
+function moveHand(h,x,y,pressure,stamp){
+  if(!h || h.ending) return;
+
+  x=clamp(x,-BX-.46,BX+.46);
+  y=clamp(y,-BY-.46,BY+.46);
+
+  const dx=x-h.x,dy=y-h.y;
+  const distance=hypot(dx,dy);
+
+  const dt=clamp((stamp-h.sampleStamp)*.001,.001,.064);
+
+  if(distance>.00001){
+    const blend=1-exp(-dt*65);
+    const vx=clamp(dx/dt,-18,18);
+    const vy=clamp(dy/dt,-18,18);
+
+    h.vx=mix(h.vx,vx,blend);
+    h.vy=mix(h.vy,vy,blend);
+    h.motionAt=performance.now();
+
+    const n=clamp(ceil(distance*layout.scale/4.5),1,112);
+    const sx=dx/n,sy=dy/n;
+
+    for(let i=1;i<=n;i++){
+      filmStroke(h.x+sx*i,h.y+sy*i,sx,sy,h.force);
+    }
+
+    h.travel+=distance;
+  }
+
+  h.x=x; h.y=y;
+  h.raw=pressure;
+  h.sampleStamp=max(h.sampleStamp,stamp);
+
+  if(!h.edgeGrip && !h.obj && distance>.001){
+    const hit=cheapPick(x,y,.1);
+
+    if(hit){
+      h.obj=hit.obj;
+      h.kind=hit.obj.kind;
+      h.hitZ=hit.z;
+      anchorHand(h,true);
+      rebuildPair();
+    }
+  }
+
+  light.tx=clamp(x/BX,-1,1);
+  light.ty=clamp(y/BY,-1,1);
+
+  wake();
+}
+
+function finishHand(h,cancelled=false){
+  if(!h || !hands.has(h.id)) return;
+
+  if(!cancelled){
+    const fade=exp(-max(0,(performance.now()-h.motionAt)*.001-.036)*25);
+
+    for(const item of h.pins){
+      const p=item.p;
+      if(!p.active) continue;
+
+      const k=item.w*(p.free?.49:h.kind!==0?.48:.20)*fade;
+
+      p.vx=clamp(p.vx+h.vx*k,-10,10);
+      p.vy=clamp(p.vy+h.vy*k,-10,10);
+      p.vz=clamp(p.vz+h.force*item.w*.74,-8,8);
+    }
+
+    audio.event('release',min(1,h.force*.74+h.speed*.047),h.x,h.speed,h.kind);
+  }
+
+  hands.delete(h.id);
+
+  if(typeof h.id==='number'){
+    try {
+      if(canvas.hasPointerCapture(h.id)) canvas.releasePointerCapture(h.id);
+    } catch(_){}
+  }
+
+  if(h===keyboardGrip) keyboardGrip=null;
+
+  pairGrip=null;
+
+  if(hands.size){
+    for(const other of hands.values()){
+      other.pinch=0;
+      anchorHand(other,true);
+    }
+    setPhase('dragging');
+  } else if(phase!=='replay'){
+    setPhase('release');
+    light.tx=0;
+    light.ty=0;
+  }
+
+  const now=performance.now();
+
+  if(!cancelled && !h.keyboard && !h.multi &&
+     h.age<.29 && h.travel<.115 && !hands.size){
+
+    if(lastTap && now-lastTap.at<345 &&
+       hypot(h.x-lastTap.x,h.y-lastTap.y)<.235){
+      lastTap=null;
+      replay();
+    } else {
+      lastTap={x:h.x,y:h.y,at:now};
+    }
+  } else if(!cancelled){
+    lastTap=null;
+  }
+
+  wake();
+}
+
+function handleSamples(e){
+  const h=hands.get(e.pointerId);
+  if(!h || h.ending) return;
+
+  let samples;
+  try { samples=e.getCoalescedEvents?.(); } catch(_){}
+
+  if(samples && samples.length){
+    for(const sample of samples){
+      const p=screenPoint(sample);
+      moveHand(h,p.x,p.y,readPressure(sample),sample.timeStamp);
+    }
+
+    const last=samples[samples.length-1];
+
+    if(last.clientX!==e.clientX || last.clientY!==e.clientY){
+      const p=screenPoint(e);
+      moveHand(h,p.x,p.y,readPressure(e),e.timeStamp);
+    }
+  } else {
+    const p=screenPoint(e);
+    moveHand(h,p.x,p.y,readPressure(e),e.timeStamp);
+  }
+}
+
+listen(canvas,'pointerdown',e=>{
+  if(e.pointerType==='mouse' && e.button!==0) return;
+  if(hands.has(e.pointerId)) finishHand(hands.get(e.pointerId),true);
+
+  const p=screenPoint(e);
+
+  if(abs(p.x)>BX+.075 || abs(p.y)>BY+.075) return;
+
+  e.preventDefault();
+  audio.init();
+
+  const h=beginHand(
+    e.pointerId,p.x,p.y,readPressure(e),e.pointerType,e.timeStamp
+  );
+
+  if(h){
+    try { canvas.setPointerCapture(e.pointerId); } catch(_){}
+  }
+},{passive:false});
+
+listen(canvas,'pointermove',e=>{
+  if(hands.has(e.pointerId)){
+    if(e.pointerType==='mouse' && !(e.buttons&1)){
+      const h=hands.get(e.pointerId);
+      h.ending=true;
+      wake();
+      return;
+    }
+    e.preventDefault();
+    handleSamples(e);
+  } else if(e.pointerType==='mouse'){
+    const p=screenPoint(e);
+    light.tx=clamp(p.x/BX,-1,1);
+    light.ty=clamp(p.y/BY,-1,1);
+    wake();
+  }
+},{passive:false});
+
+listen(canvas,'pointerup',e=>{
+  const h=hands.get(e.pointerId);
+  if(!h) return;
+
+  const p=screenPoint(e);
+
+  if(hypot(h.x-p.x,h.y-p.y)>.0001){
+    moveHand(h,p.x,p.y,h.raw,e.timeStamp);
+  }
+
+  // 保留至下一个物理子步，防止同一帧中快速按下、松开而漏掉输入。
+  h.ending=true;
+  wake();
+});
+
+listen(canvas,'pointercancel',e=>{
+  finishHand(hands.get(e.pointerId),true);
+});
+
+listen(canvas,'lostpointercapture',e=>{
+  const h=hands.get(e.pointerId);
+  if(h && !h.ending) finishHand(h,true);
+});
+
+listen(canvas,'pointerleave',()=>{
+  if(!hands.size){
+    light.tx=0; light.ty=0;
+    wake();
+  }
+});
+
+listen(canvas,'contextmenu',e=>e.preventDefault());
+
+listen(window,'keydown',e=>{
+  if(e.altKey || e.metaKey || e.ctrlKey) return;
+  if(e.target?.id==='audio-toggle' && (e.code==='Space'||e.code==='Enter')) return;
+
+  if(e.code==='KeyR'){
+    if(!e.repeat) replay();
+    return;
+  }
+
+  if(e.code==='KeyM'){
+    if(!e.repeat){
+      audio.init();
+      audio.toggle();
+    }
+    return;
+  }
+
+  if(e.code==='Escape'){
+    for(const h of [...hands.values()]) finishHand(h,true);
+    return;
+  }
+
+  const direction={
+    ArrowLeft:[-.101,0],
+    ArrowRight:[.101,0],
+    ArrowUp:[0,.101],
+    ArrowDown:[0,-.101]
+  }[e.code];
+
+  if(e.code!=='Space' && !direction) return;
+
+  e.preventDefault();
+  audio.init();
+
+  if(!keyboardGrip){
+    keyboardGrip=beginHand('keyboard',Cx,Cy,.56,'keyboard');
+  }
+
+  if(direction && keyboardGrip){
+    moveHand(
+      keyboardGrip,
+      keyboardGrip.x+direction[0],
+      keyboardGrip.y+direction[1],
+      .61,performance.now()
+    );
+  }
+});
+
+listen(window,'keyup',e=>{
+  if(e.code==='Space' && keyboardGrip){
+    finishHand(keyboardGrip,false);
+  } else if(e.code.startsWith('Arrow') && keyboardGrip){
+    keyboardGrip.vx*=.14;
+    keyboardGrip.vy*=.14;
+  }
+});
+
+/* ─────────────────── 固定步长位置约束求解 ─────────────────── */
+
+function integrate(){
+  const replaying=phase==='replay';
+  const active=hands.size>0;
+
+  for(const wing of wings) updateRoot(wing,false);
+
+  for(const p of nodes){
+    if(!p.active) continue;
+
+    p.ox=p.x; p.oy=p.y; p.oz=p.z;
+
+    if(p.free){
+      const drag=p.kind===0?.9886:.985;
+      p.vx*=drag; p.vy*=drag; p.vz*=drag;
+
+      if(!replaying){
+        p.vz-=(p.kind===0?2.15:1.58)*DT;
+        // Table contact damps planar sliding, no falling down the screen.
+        p.vx*=.965;p.vy*=.965;
+      } else {
+        const tx=p.orig?.active?p.orig.x:p.X;
+        const ty=p.orig?.active?p.orig.y:p.Y;
+        const tz=p.orig?.active?p.orig.z:p.Z;
+
+        p.vx+=(tx-p.x)*69*DT;
+        p.vy+=(ty-p.y)*69*DT;
+        p.vz+=(tz-p.z)*69*DT;
+
+        p.vx*=.89; p.vy*=.89; p.vz*=.89;
+      }
+    } else {
+      let tx=p.X,ty=p.Y,tz=p.Z;
+
+      const ball=p.kind===0;
+      const spring=ball?(active?150:108):
+        p.kind===1?(active?184:119):(active?146:92);
+
+      const damping=ball?(active?17:14.4):
+        p.kind===1?12.8:10.7;
+
+      if(p.wing){
+        const delta=p.wing.delta;
+        const transfer=(1-p.u)**1.42;
+
+        tx+=delta[0]*transfer;
+        ty+=delta[1]*transfer;
+        tz+=delta[2]*transfer;
+
+        if(!reduceMotion.matches && !active){
+          const wave=sin(time*.887+(p.kind===1?.3:1.67)+p.u*1.12);
+          ty+=.012*wave*p.u*p.u;
+          tz+=.021*wave*p.u+.006*sin(time*1.16+p.u*4)*p.v;
+        }
+      }
+
+      const damp=exp(-damping*DT);
+
+      p.vx=(p.vx+(tx-p.x)*spring*DT)*damp;
+      p.vy=(p.vy+(ty-p.y)*spring*DT)*damp;
+      p.vz=(p.vz+(tz-p.z)*spring*DT)*damp;
+    }
+
+    p.x+=clamp(p.vx,-14,14)*DT;
+    p.y+=clamp(p.vy,-14,14)*DT;
+    p.z+=clamp(p.vz,-12,12)*DT;
+  }
+}
+
+function solveStructure(pass){
+  for(const c of cells){
+    if(pass===0) c.stress=0;
+
+    for(let i=0;i<cellPairs.length;i++){
+      const pair=cellPairs[i];
+
+      const s=projectEdge(
+        c.p[pair[0]],c.p[pair[1]],c.lengths[i],
+        pair[2]*(c.loose?2.14:1)
+      );
+
+      if(pass===0 && s>c.stress) c.stress=s;
+    }
+
+    volume(c,c.loose?.61:.378);
+  }
+
+  if(pass===0){
+    for(const w of wings){
+      for(const f of w.feathers) f.stress=0;
+    }
+  }
+
+  for(const l of wingLinks){
+    if(l.a.free!==l.b.free) continue;
+    if(l.cross && (l.a.free || l.b.free)) continue;
+
+    const s=projectEdge(l.a,l.b,l.l,l.k);
+
+    if(pass===0 && l.owner && !l.cross){
+      l.owner.stress=max(l.owner.stress,s);
+    }
+  }
+
+  for(const w of wings) updateRoot(w,true);
+}
+
+function simulate(){
+  time+=DT;
+  phaseTime+=DT;
+
+  for(const h of hands.values()) handDynamics(h);
+
+  for(const f of fragments){
+    f.age+=DT;
+    if(f.feather){
+      f.phase+=f.spin*DT;
+      f.spin*=.993;
+    }
+  }
+
+  updateFilm();
+  integrate();
+
+  for(let iteration=0;iteration<4;iteration++){
+    solveStructure(iteration);
+    solvePair();
+    for(const h of hands.values()) solveHand(h);
+  }
+
+  if(phase==='replay'){
+    reassembleStep();
+  } else {
+    collideFragments();
+  }
+
+  impactEnergy=0;
+
+  for(const p of nodes){
+    if(!p.active) continue;
+
+    confine(p);
+
+    p.vx=clamp((p.x-p.ox)/DT,-12,12);
+    p.vy=clamp((p.y-p.oy)/DT,-12,12);
+    p.vz=clamp((p.z-p.oz)/DT,-10,10);
+
+    if(!Number.isFinite(p.x+p.y+p.z)){
+      p.x=p.X; p.y=p.Y; p.z=p.Z;
+      p.vx=p.vy=p.vz=0;
+    }
+  }
+
+  if(impactEnergy>.46){
+    audio.event(
+      impactWall?'seam':'hit',
+      clamp(impactEnergy*.23,.1,1.3),
+      impactX,impactEnergy,impactKind
+    );
+  }
+
+  for(const h of hands.values()) damageHand(h);
+  if(phase!=='replay') stepBurst();
+
+  for(const h of [...hands.values()]){
+    if(h.ending) finishHand(h,false);
+  }
+
+  if(!hands.size){
+    if(phase==='release' && phaseTime>.34) setPhase('settle');
+
+    if(phase==='settle'){
+      if(brokenCount && phaseTime>7.5) setPhase('idle');
+      else if(!brokenCount && phaseTime>1.08) setPhase('idle');
+    }
+  }
+}
+
+/* ───────────────── 可复用的实时几何缓冲 ───────────────── */
+
+class Batch {
+  constructor(vertices,indices){
+    this.data=new Float32Array(vertices*10);
+    this.index=new Uint32Array(indices);
+    this.ranges=[];
+    this.reset();
+  }
+
+  reset(){
+    this.n=0;
+    this.k=0;
+    this.groups=0;
+  }
+
+  vertex(x,y,z,nx,ny,nz,u,v,w,kind){
+    const a=this.data;
+    let i=this.n*10;
+    a[i++]=x; a[i++]=y; a[i++]=z;
+    a[i++]=nx; a[i++]=ny; a[i++]=nz;
+    a[i++]=u; a[i++]=v; a[i++]=w;
+    a[i]=kind;
+    return this.n++;
+  }
+
+  tri(a,b,c){
+    const t=this.index;
+    t[this.k++]=a;
+    t[this.k++]=b;
+    t[this.k++]=c;
+  }
+
+  grid(start,cols,rows){
+    for(let j=0;j<rows-1;j++){
+      for(let i=0;i<cols-1;i++){
+        const a=start+j*cols+i,b=a+1,c=a+cols,d=c+1;
+        this.tri(a,b,d);
+        this.tri(a,d,c);
+      }
+    }
+  }
+
+  mark(start,obj){
+    if(this.k===start) return;
+
+    let group=this.ranges[this.groups];
+    if(!group){
+      group={start:0,end:0,obj:null};
+      this.ranges.push(group);
+    }
+
+    group.start=start;
+    group.end=this.k;
+    group.obj=obj;
+    this.groups++;
+  }
+}
+
+const solid=new Batch(90000,520000);
+const membrane=new Batch(FS,FX*FY*6);
+
+for(let k=0;k<FS;k++) membrane.vertex(0,0,0,0,0,1,0,0,0,0);
+membrane.grid(0,FW,FH);
+
+function updateNormalMatrices(){
+  for(const p of ballNodes){
+    if(!p.active) continue;
+    p.g.fill(0);
+    p.gw=0;
+  }
+
+  for(const c of cells){
+    volume(c,0);
+
+    const D=c.D,E=c.E0,C=c.normal;
+
+    for(let i=0;i<3;i++){
+      for(let j=0;j<3;j++){
+        C[i*3+j]=
+          D[i]*E[j]+
+          D[i+3]*E[j+3]+
+          D[i+6]*E[j+6];
+      }
+    }
+
+    for(const p of c.p){
+      for(let n=0;n<9;n++) p.g[n]+=C[n];
+      p.gw+=max(.00001,abs(c.V0));
+    }
+  }
+
+  for(const p of ballNodes){
+    if(!p.active || p.gw===0) continue;
+
+    const w=1/p.gw;
+    for(let n=0;n<9;n++) p.g[n]*=w;
+
+    p.g[0]+=.016;
+    p.g[4]+=.016;
+    p.g[8]+=.016;
+  }
+}
+
+function renderBallGeometry(){
+  updateNormalMatrices();
+
+  for(const c of cells){
+    const begin=solid.k;
+    const center=c.loose?pieceCenter(c.p):null;
+    const roundness=c.loose?smooth(0,.22,c.age)*.18:0;
+
+    for(const face of c.faces){
+      if(!face.outer && !c.loose && !cells[face.neighbor].loose) continue;
+
+      const ids=face.ids;
+      const a=c.p[ids[0]],b=c.p[ids[1]];
+      const d=c.p[ids[2]],e=c.p[ids[3]];
+
+      const A=a.g,B=b.g,D=d.g,E=e.g;
+      const data=face.data;
+      const start=solid.n;
+
+      for(let i=0;i<data.length;i+=8){
+        const wa=data[i],wb=data[i+1],wd=data[i+2],we=data[i+3];
+        const u=data[i+4],v=data[i+5],w=data[i+6];
+        const off=data[i+7];
+
+        let nx=
+          wa*(A[0]*u+A[1]*v+A[2]*w)+
+          wb*(B[0]*u+B[1]*v+B[2]*w)+
+          wd*(D[0]*u+D[1]*v+D[2]*w)+
+          we*(E[0]*u+E[1]*v+E[2]*w);
+
+        let ny=
+          wa*(A[3]*u+A[4]*v+A[5]*w)+
+          wb*(B[3]*u+B[4]*v+B[5]*w)+
+          wd*(D[3]*u+D[4]*v+D[5]*w)+
+          we*(E[3]*u+E[4]*v+E[5]*w);
+
+        let nz=
+          wa*(A[6]*u+A[7]*v+A[8]*w)+
+          wb*(B[6]*u+B[7]*v+B[8]*w)+
+          wd*(D[6]*u+D[7]*v+D[8]*w)+
+          we*(E[6]*u+E[7]*v+E[8]*w);
+
+        const l=sqrt(nx*nx+ny*ny+nz*nz);
+
+        if(l>.00001){
+          nx/=l; ny/=l; nz/=l;
+        } else {
+          nx=0; ny=0; nz=1;
+        }
+
+        const x=a.x*wa+b.x*wb+d.x*wd+e.x*we;
+        const y=a.y*wa+b.y*wb+d.y*wd+e.y*we;
+        const z=a.z*wa+b.z*wb+d.z*wd+e.z*we;
+
+        let xx=x+nx*off,yy=y+ny*off,zz=z+nz*off;
+        if(center){
+          const dx=xx-center[0],dy=yy-center[1],dz=zz-center[2];
+          const len=max(.02,hypot(dx,dy,dz));
+          // Ragged, rounded broken lumps rather than clean rectangular cut-outs.
+          const r=.125+.032*sin(u*17+v*13+w*7)+.014*sin(v*33-u*20);
+          const k=1-roundness+roundness*r/len;
+          xx=center[0]+dx*k;yy=center[1]+dy*k;zz=center[2]+dz*k;
+          if(!face.outer){
+            const blend=.64;
+            nx=mix(nx,dx/len,blend);ny=mix(ny,dy/len,blend);nz=mix(nz,dz/len,blend);
+            const nlen=max(.001,hypot(nx,ny,nz));nx/=nlen;ny/=nlen;nz/=nlen;
+          }
+        }
+        solid.vertex(xx,yy,zz,nx,ny,nz,u,v,w,face.outer?0:3);
+      }
+
+      solid.grid(start,face.steps+1,face.steps+1);
+    }
+
+    solid.mark(begin,c);
+  }
+}
+
+const ribbonProfile=[
+  [-.50, .00,-1.00, .03],
+  [-.45, .70,-.77, .64],
+  [-.37,1.00,-.12, .99],
+  [-.30, .62, .43, .91],
+  [-.12, .43, .13, .99],
+  [ .24, .29, .05,1.00],
+  [ .43, .34,-.15, .98],
+  [ .50, .04,1.00, .05],
+  [ .42,-.45, .38,-.93],
+  [-.42,-.48,-.28,-.96],
+  [-.50, .00,-1.00, .03]
+];
+
+function renderRibbon(f,first,last,owner){
+  if(last-first<1) return;
+
+  const start=solid.n;
+  const begin=solid.k;
+  const cols=ribbonProfile.length;
+
+  for(let j=first;j<=last;j++){
+    const p=f.p[j];
+    const t=tangent(f.p,j,first,last);
+    const [side,normal]=basisFor(t);
+
+    const frame=f.frame[j];
+    const free=p.free;
+    const twist=frame.tilt+
+      (free ? free.phase : .043*sin(f.t*14+j*.41));
+
+    const cs=cos(twist),sn=sin(twist);
+
+    const ux=side[0]*cs+normal[0]*sn;
+    const uy=side[1]*cs+normal[1]*sn;
+    const uz=side[2]*cs+normal[2]*sn;
+
+    const nx=normal[0]*cs-side[0]*sn;
+    const ny=normal[1]*cs-side[1]*sn;
+    const nz=normal[2]*cs-side[2]*sn;
+
+    let width=frame.width;
+    if(j===M) width*=.904;
+
+    const thickness=clamp(.0068+width*.135,.008,.019);
+
+    const wx=ux*width+t[0]*frame.par;
+    const wy=uy*width+t[1]*frame.par;
+    const wz=uz*width+t[2]*frame.par;
+
+    for(const profile of ribbonProfile){
+      const x=profile[0],y=profile[1]*thickness;
+      const a=profile[2],b=profile[3];
+
+      solid.vertex(
+        p.x+wx*x+nx*y,
+        p.y+wy*x+ny*y,
+        p.z+wz*x+nz*y,
+        ux*a+nx*b,uy*a+ny*b,uz*a+nz*b,
+        x+.5,j/M,f.t+(f.kind===2?1:0),1
+      );
+    }
+  }
+
+  solid.grid(start,cols,last-first+1);
+
+  const end=start+(last-first)*cols;
+  for(let i=1;i<cols-2;i++){
+    solid.tri(start,start+i+1,start+i);
+    solid.tri(end,end+i,end+i+1);
+  }
+
+  solid.mark(begin,owner);
+}
+
+function renderRail(wing){
+  const array=wing.spine;
+  const n=array.length;
+  const sides=13;
+  const start=solid.n;
+  const begin=solid.k;
+
+  for(let i=0;i<n;i++){
+    const p=array[i];
+    const t=tangent(array,i,0,n-1);
+    const [u,v]=basisFor(t);
+    const s=i/(n-1);
+
+    let radius=.0315-.0167*s;
+    if(i===n-1) radius=.0049;
+
+    for(let j=0;j<=sides;j++){
+      const angle=TAU*j/sides;
+      const a=cos(angle),b=sin(angle);
+      const x=u[0]*a+v[0]*b;
+      const y=u[1]*a+v[1]*b;
+      const z=u[2]*a+v[2]*b;
+
+      solid.vertex(
+        p.x+x*radius,p.y+y*radius,p.z+z*radius,
+        x,y,z,s,j/sides,0,2
+      );
+    }
+  }
+
+  solid.grid(start,sides+1,n);
+  solid.mark(begin,wing);
+}
+
+function renderSocket(wing){
+  const p=wing.spine[0];
+  const axis=wing.axis;
+  const [u,v]=basisFor(axis);
+
+  const profile=[
+    [-.054,.126],[-.034,.129],[-.022,.119],
+    [-.017,.108],[-.023,.099],[-.014,.091],
+    [-.003,.085],[.012,.075],[.025,.055],
+    [.032,.028],[.032,.001]
+  ];
+
+  const sides=30;
+  const start=solid.n;
+  const begin=solid.k;
+
+  for(let i=0;i<profile.length;i++){
+    const row=profile[i];
+    const before=profile[max(0,i-1)];
+    const after=profile[min(profile.length-1,i+1)];
+
+    const da=after[0]-before[0];
+    const dr=after[1]-before[1];
+    const l=hypot(da,dr)||1;
+
+    for(let j=0;j<=sides;j++){
+      const a=cos(TAU*j/sides);
+      const b=sin(TAU*j/sides);
+
+      const x=u[0]*a+v[0]*b;
+      const y=u[1]*a+v[1]*b;
+      const z=u[2]*a+v[2]*b;
+
+      solid.vertex(
+        p.x+x*row[1]+axis[0]*row[0],
+        p.y+y*row[1]+axis[1]*row[0],
+        p.z+z*row[1]+axis[2]*row[0],
+        (x*da-axis[0]*dr)/l,
+        (y*da-axis[1]*dr)/l,
+        (z*da-axis[2]*dr)/l,
+        i/(profile.length-1),j/sides,1,2
+      );
+    }
+  }
+
+  solid.grid(start,sides+1,profile.length);
+  solid.mark(begin,wing);
+}
+
+function gelEllipsoid(x,y,z,rx,ry,rz,kind){
+  const start=solid.n,steps=14,rings=9;
+  for(let j=0;j<=rings;j++){
+    const a=PI*j/rings,ny=cos(a),s=sin(a);
+    for(let i=0;i<=steps;i++){
+      const t=TAU*i/steps,nx=cos(t)*s,nz=sin(t)*s;
+      const q=unit(nx/rx,ny/ry,nz/rz);
+      solid.vertex(x+nx*rx,y+ny*ry,z+nz*rz,q[0],q[1],q[2],nx,ny,nz,kind);
+    }
+  }
+  solid.grid(start,steps+1,rings+1);
+}
+function renderGel(){
+  for(const w of gelWounds){
+    const v=smooth(0,.24,w.age);
+    // A thin, irregularly rippled glass capsule collar surrounds the exposed gel.
+    const start=solid.n,S=24,T=6;
+    for(let j=0;j<=T;j++){
+      const t=j*TAU/T;
+      for(let i=0;i<=S;i++){
+        const a=i*TAU/S,rr=(.111+.016*sin(a*3)+.009*cos(a*7))*(.65+.35*v),minor=.013;
+        const nx=cos(a)*cos(t),ny=sin(a)*cos(t),nz=sin(t);
+        solid.vertex(w.x+cos(a)*(rr+minor*cos(t)),w.y+sin(a)*(rr+minor*cos(t)),w.z+.022+minor*sin(t),
+         nx,ny,nz,nx,ny,nz,5);
+      }
+    }
+    solid.grid(start,S+1,T+1);
+    gelEllipsoid(w.x,w.y-.013,w.z+.035,.105*v+.008,.100*v+.008,.044*v+.007,4);
+  }
+  // Render the cohesive liquid as a single continuous meniscus and an irregular
+  // pool reconstructed from physical droplets; no individual bead necklaces.
+  for(const w of gelWounds){
+    const drops=coreDrops.filter(d=>d.wound===w); if(!drops.length) continue;
+    const [nx,ny]=w.dir,tx=-ny,ty=nx;
+    const proj=d=>(d.x-w.x)*nx+(d.y-w.y)*ny;
+    const span=max(.045,...drops.map(proj));
+    const flow=clamp(drops.length/7,.22,1);
+    const start=solid.n,L=max(8,ceil(span*34)),T=12;
+    for(let j=0;j<=L;j++){
+      const u=j/L,s=span*u;
+      let cross=0,z=0,ws=0;
+      for(const d of drops){
+        const wt=exp(-((proj(d)-s)**2)/.026);
+        cross+=((d.x-w.x)*tx+(d.y-w.y)*ty)*wt;z+=d.z*wt;ws+=wt;
+      }
+      cross=ws>.001?cross/ws:0;
+      const cx=w.x+nx*s+tx*cross*smooth(0,.12,u),cy=w.y+ny*s+ty*cross*smooth(0,.12,u);
+      const k=filmIndex(cx,cy),rf=hypot(cx-Cx,cy-Cy);
+      const base=film.back0[k]+film.back.a[k]+.025;
+      const top=rf<R?sqrt(max(0,R*R-rf*rf))+.027:base+.012;
+      const cz=max(base,top,ws>.001?z/ws:base);
+      const width=(.045+.030*sin(PI*u)+.026*sin(u*9.2+1.2)**2)*flow*(1-.50*smooth(.91,1,u));
+      const h=.016+.018*(1-u),front=film.front0[k]+film.front.a[k];
+      const lift=max(0,cz+h+.008-front);
+      if(lift>0) film.front.a[k]+=min(.045,lift); // actual local membrane drape
+      for(let i=0;i<=T;i++){
+        const a=i*TAU/T,p=cos(a),q=sin(a);
+        const normal=unit(tx*p,ty*p,q);
+        solid.vertex(cx+tx*p*width,cy+ty*p*width,cz+q*h,normal[0],normal[1],normal[2],normal[0],normal[1],normal[2],4);
+      }
+    }
+    solid.grid(start,T+1,L+1);
+    const exterior=drops.filter(d=>hypot(d.x-Cx,d.y-Cy)>R+.025 && proj(d)>span*.61);
+    if(exterior.length){
+      const mid=pieceCenter(exterior);
+      const radii=exterior.map(d=>hypot(d.x-mid[0],d.y-mid[1])+d.r);
+      const r=clamp(max(.075,...radii)*.82,.085,.205);
+      // Smooth, flat irregular pool surface whose scale depends on real outflow.
+      const b=solid.n,S=30,J=12,thick=.022+.018*flow;
+      for(let j=0;j<=J;j++){
+        const a=j*PI/J,v=cos(a),d=sin(a);
+        for(let i=0;i<=S;i++){
+          const t=-i*TAU/S,rag=1+.095*sin(t*3+.4)+.048*cos(t*7);
+          const x=cos(t)*d,y=sin(t)*d;const normal=unit(x,y,v*2.4);
+          solid.vertex(mid[0]+r*rag*x,mid[1]+r*.87*rag*y,mid[2]+thick*v,normal[0],normal[1],normal[2],x,y,v,4);
+        }
+      }
+      solid.grid(b,S+1,J+1);
+    }
+  }
+}
+
+function buildSolid(){
+  solid.reset();
+  renderBallGeometry();
+  renderGel();
+
+  for(const wing of wings){
+    for(const f of wing.feathers){
+      renderRibbon(f,0,min(M,f.cut-1),f);
+      if(f.piece) renderRibbon(f,f.cut,M,f.piece);
+    }
+
+    renderRail(wing);
+    renderSocket(wing);
+  }
+}
+
+function buildMembrane(){
+  const data=membrane.data;
+
+  for(let k=0;k<FS;k++){
+    const i=k*10;
+    data[i]=film.rx[k]+film.x.a[k];
+    data[i+1]=film.ry[k]+film.y.a[k];
+    data[i+2]=film.front0[k]+film.front.a[k];
+
+    data[i+6]=film.u[k];
+    data[i+7]=film.v[k];
+
+    data[i+8]=clamp(
+      film.stress[k]+abs(film.front.v[k])*7+
+      (abs(film.x.a[k])+abs(film.y.a[k]))*1.4,
+      0,1
+    );
+
+    data[i+9]=film.back0[k]+film.back.a[k];
+  }
+
+  for(let j=0;j<FH;j++){
+    for(let i=0;i<FW;i++){
+      const k=i+j*FW;
+      const a=(i>0?k-1:k)*10;
+      const b=(i<FX?k+1:k)*10;
+      const c=(j>0?k-FW:k)*10;
+      const d=(j<FY?k+FW:k)*10;
+
+      const ax=data[b]-data[a];
+      const ay=data[b+1]-data[a+1];
+      const az=data[b+2]-data[a+2];
+
+      const bx=data[d]-data[c];
+      const by=data[d+1]-data[c+1];
+      const bz=data[d+2]-data[c+2];
+
+      let nx=ay*bz-az*by;
+      let ny=az*bx-ax*bz;
+      let nz=max(.0001,ax*by-ay*bx);
+
+      const l=sqrt(nx*nx+ny*ny+nz*nz)||1;
+
+      data[k*10+3]=nx/l;
+      data[k*10+4]=ny/l;
+      data[k*10+5]=nz/l;
+    }
+  }
+}
+
+/* ───────────── 依据实时变形后的可见三角形进行拾取 ───────────── */
+
+function cheapPick(x,y,margin){
+  let best=null;
+  let score=Infinity;
+
+  for(const c of cells){
+    const q=pieceCenter(c.p);
+    const d=hypot(q[0]-x,q[1]-y)-c.proxy.r;
+
+    if(d<margin && d-q[2]*.041<score){
+      best={obj:c,z:q[2]+c.proxy.r};
+      score=d-q[2]*.041;
+    }
+  }
+
+  for(const p of nodes){
+    if(!p.active || p.kind===0) continue;
+
+    const d=hypot(x-p.x,y-p.y)-p.r;
+    const s=d-p.z*.041;
+
+    if(d<margin && s<score){
+      score=s;
+      best={obj:p.free||p.owner,z:p.z};
+    }
+  }
+
+  return best;
+}
+
+function pick(x,y,margin){
+  const a=solid.data;
+  const t=solid.index;
+  let z=-Infinity,owner=null;
+
+  for(let g=0;g<solid.groups;g++){
+    const group=solid.ranges[g];
+
+    for(let i=group.start;i<group.end;i+=3){
+      const ia=t[i]*10,ib=t[i+1]*10,ic=t[i+2]*10;
+
+      const ax=a[ia],ay=a[ia+1];
+      const bx=a[ib],by=a[ib+1];
+      const cx=a[ic],cy=a[ic+1];
+
+      if(x<min(ax,bx,cx)||x>max(ax,bx,cx)||
+         y<min(ay,by,cy)||y>max(ay,by,cy)) continue;
+
+      const den=(by-cy)*(ax-cx)+(cx-bx)*(ay-cy);
+      if(abs(den)<1e-10) continue;
+
+      const u=((by-cy)*(x-cx)+(cx-bx)*(y-cy))/den;
+      const v=((cy-ay)*(x-cx)+(ax-cx)*(y-cy))/den;
+      const w=1-u-v;
+
+      if(u<-.00001||v<-.00001||w<-.00001) continue;
+
+      const depth=a[ia+2]*u+a[ib+2]*v+a[ic+2]*w;
+
+      if(depth>z){
+        z=depth;
+        owner=group.obj;
+      }
+    }
+  }
+
+  return owner?{obj:owner,z}:cheapPick(x,y,margin);
+}
+
+/* ────────────── 薄膜微观折痕的物理高度及斜率场 ────────────── */
+
+function makeCreaseTexture(){
+  const size=512;
+  const field=new Float32Array(size*size);
+  const sx=(size-1)/(BX*2),sy=(size-1)/(BY*2);
+
+  function crease(x,y,dx,dy,width,height,bend){
+    const l=hypot(dx,dy);
+    if(l<.025) return;
+
+    const ux=dx/l,uy=dy/l;
+    const bound=width*2+abs(bend)+.025;
+
+    const x0=clamp(floor((min(x,x+dx)-bound+BX)*sx),0,size-1);
+    const x1=clamp(ceil((max(x,x+dx)+bound+BX)*sx),0,size-1);
+    const y0=clamp(floor((min(y,y+dy)-bound+BY)*sy),0,size-1);
+    const y1=clamp(ceil((max(y,y+dy)+bound+BY)*sy),0,size-1);
+
+    for(let j=y0;j<=y1;j++){
+      const py=j/sy-BY-y;
+
+      for(let i=x0;i<=x1;i++){
+        const px=i/sx-BX-x;
+        const t=(px*ux+py*uy)/l;
+        if(t<=0||t>=1) continue;
+
+        const s=sin(PI*t);
+        const transverse=-px*uy+py*ux-bend*s;
+        const w=width*(.42+.73*s);
+
+        const q=transverse/w;
+        if(abs(q)>2.7) continue;
+
+        const ridge=exp(-q*q*2.9)-.31*exp(-(q-.92)*(q-.92)*1.7);
+        field[i+j*size]+=height*sqrt(s)*ridge;
+      }
+    }
+  }
+
+  for(let side=0;side<4;side++){
+    const vertical=side<2;
+    const sign=side%2===0?-1:1;
+
+    for(let i=0;i<28;i++){
+      const a=signed();
+      const len=.09+random()**1.7*.65;
+      const angle=signed()*.32;
+
+      const x=vertical?sign*(BX-.035):a*(BX-.045);
+      const y=vertical?a*(BY-.05):sign*(BY-.064);
+
+      crease(
+        x,y,
+        vertical?-sign*len:angle,
+        vertical?angle:-sign*len,
+        .009+random()*.029,
+        (.004+random()*.018)*(random()>.38?1:-1),
+        signed()*.046
+      );
+    }
+  }
+
+  for(const x of [-1,1]){
+    for(const y of [-1,1]){
+      for(let i=0;i<10;i++){
+        const angle=.16+random()*1.24;
+        const length=.27+random()*.79;
+
+        crease(
+          x*(BX-.026-random()*.164),
+          y*(BY-.068-random()*.138),
+          -x*cos(angle)*length,
+          -y*sin(angle)*length,
+          .013+random()*.035,
+          (.008+random()*.022)*(random()>.5?1:-1),
+          signed()*.078
+        );
+      }
+    }
+  }
+
+  for(let i=0;i<19;i++){
+    const t=random()*TAU;
+    const x=cos(t),y=sin(t);
+    const len=.18+random()*.65;
+
+    crease(
+      Cx+x*.53,Cy+y*.53,
+      x*len+signed()*.154,
+      y*len+signed()*.135,
+      .015+random()*.038,
+      signed()*.011,
+      signed()*.059
+    );
+  }
+
+  for(let i=0;i<17;i++){
+    crease(
+      signed()*1.55,signed()*1.39,
+      signed()*.67,signed()*.83,
+      .023+random()*.066,
+      signed()*.007,signed()*.105
+    );
+  }
+
+  for(let j=0;j<size;j++){
+    for(let i=0;i<size;i++){
+      const x=i/sx-BX,y=j/sy-BY;
+
+      field[i+j*size]+=
+        .00187*sin(x*17+y*5+sin(y*8)*.73)+
+        .00113*sin(y*25-x*7+sin(x*11))+
+        .00046*cos(x*39-y*17+cos(y*13));
+    }
+  }
+
+  const pixels=new Uint8Array(size*size*4);
+
+  for(let j=0;j<size;j++){
+    for(let i=0;i<size;i++){
+      const k=i+j*size;
+
+      const dx=(field[j*size+min(size-1,i+1)]-
+                field[j*size+max(0,i-1)])*sx*.5;
+
+      const dy=(field[min(size-1,j+1)*size+i]-
+                field[max(0,j-1)*size+i])*sy*.5;
+
+      pixels[k*4]=clamp(Math.round(127.5+dx*75),0,255);
+      pixels[k*4+1]=clamp(Math.round(127.5+dy*75),0,255);
+      pixels[k*4+2]=clamp(Math.round(127.5+field[k]*3050),0,255);
+      pixels[k*4+3]=floor(random()*256);
+    }
+  }
+
+  return {pixels,size};
+}
+
+const creaseTexture=makeCreaseTexture();
+
+/* ────────────────────── 光学材质 GLSL ────────────────────── */
+
+const GLSL=`#version 300 es
+precision highp float;
+precision highp int;
+
+const float WORLD=${VIEW.toFixed(4)};
+const vec2 BAG=vec2(${BX.toFixed(4)},${BY.toFixed(4)});
+const vec2 CAST=vec2(.102,-.116);
+const float PI=3.141592653589793;
+
+float sat(float x){return clamp(x,0.,1.);}
+float sq(float x){return x*x;}
+float bell(float x){return exp(-x*x);}
+
+float hash31(vec3 p){
+  p=fract(p*vec3(.1031,.11369,.13787));
+  p+=dot(p,p.yzx+19.19);
+  return fract((p.x+p.y)*p.z);
+}
+
+float card(vec3 r,vec3 center,vec2 halfSize,float softness,float lean){
+  vec3 c=normalize(center);
+  vec3 u=normalize(cross(vec3(0.,1.,0.),c));
+  vec3 v=cross(c,u);
+  float z=dot(r,c);
+  vec2 q=vec2(dot(r,u),dot(r,v));
+  q.x+=lean*q.y;
+  vec2 d=abs(q)-halfSize*max(.0,z);
+  float edge=max(d.x,d.y);
+  float aa=.006;
+#ifdef HAS_DERIVAA
+  aa=clamp(fwidth(edge)*1.25,0.,.12);
+#endif
+  return (1.-smoothstep(-softness-aa,softness+aa,edge))*smoothstep(0.,.16,z);
+}
+
+vec4 coat(vec4 base,vec3 color,float amount){
+  return mix(base,vec4(color,1.),sat(amount));
+}
+`;
+
+const objectVS=GLSL+`
+layout(location=0) in vec3 aPosition;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in vec3 aMaterial;
+layout(location=3) in float aKind;
+
+uniform vec2 shear;
+
+out vec3 P;
+out vec3 N;
+out vec3 Q;
+flat out int K;
+
+void main(){
+  P=aPosition;
+  N=aNormal;
+  Q=aMaterial;
+  K=int(aKind+.5);
+
+  vec2 xy=aPosition.xy+shear*aPosition.z;
+
+  gl_Position=vec4(xy*(2./WORLD),-aPosition.z*.77,1.);
+}
+`;
+
+const shadowFS=GLSL+`
+in vec3 P;
+flat in int K;
+out vec4 frag;
+
+void main(){
+  frag=vec4(.5+.42*P.z,float(K)/5.,.0,K==5?.23:K==4?.56:1.);
+}
+`;
+
+const metalFS=GLSL+`
+in vec3 P;
+in vec3 N;
+in vec3 Q;
+flat in int K;
+
+uniform sampler2D shadowTex;
+uniform vec4 optical;
+uniform int materialPass;
+
+out vec4 frag;
+
+vec3 studio(vec3 r,float rough){
+  float h=r.y+.051*r.x+.042*r.z-.027*sin(r.x*5.);
+  float sky=smoothstep(-.083-rough,.175+rough,h);
+
+  vec3 radiance=mix(
+    vec3(.065,.046,.035),
+    vec3(.85,.794,.704),
+    sky
+  );
+
+  radiance+=vec3(.71,.545,.377)*smoothstep(.38,.91,-h);
+
+  float horizon=bell((h+.207+.061*r.x)/(.103+rough*.58));
+  radiance*=1.-.75*horizon;
+
+  float flag=card(
+    r,vec3(.35,.17,.91),vec2(.205,.94),
+    .067+rough*.73,.134
+  );
+
+  radiance*=1.-.74*flag;
+
+  float key=card(
+    r,vec3(-.61,.58,.68),vec2(.371,.548),
+    .021+rough*.38,-.19
+  );
+
+  float edge=card(
+    r,vec3(.92,.217,.325),vec2(.124,.73),
+    .017+rough*.34,.13
+  );
+
+  float tall=card(
+    r,vec3(-.893,.011,.39),vec2(.089,.787),
+    .015+rough*.42,-.074
+  );
+
+  float skylight=card(
+    r,vec3(.072,.954,-.14),vec2(.71,.159),
+    .033+rough*.47,.031
+  );
+
+  float floorStrip=card(
+    r,vec3(.11,-.76,.61),vec2(.72,.052),
+    .016+rough*.32,.16
+  );
+
+  radiance+=vec3(4.15,3.91,3.42)*key;
+  radiance+=vec3(3.15,2.84,2.37)*edge;
+  radiance+=vec3(2.75,2.62,2.36)*tall;
+  radiance+=vec3(2.54,2.38,2.03)*skylight;
+  radiance+=vec3(1.38,1.11,.74)*floorStrip;
+
+  float glint=pow(max(0.,dot(r,normalize(vec3(-.46,.68,.572)))),
+                  mix(65.,25.,sat(rough*3.)));
+
+  radiance+=glint*vec3(1.5,1.45,1.36);
+
+  return radiance;
+}
+
+vec3 bumpNormal(vec3 n,vec3 p,float h){
+  vec3 dpdx=dFdx(p);
+  vec3 dpdy=dFdy(p);
+
+  vec3 r1=cross(dpdy,n);
+  vec3 r2=cross(n,dpdx);
+
+  float det=dot(dpdx,r1);
+  float safe=max(abs(det),1.e-9);
+
+  vec3 grad=(dFdx(h)*r1+dFdy(h)*r2)*sign(det)/safe;
+  float magnitude=length(grad);
+
+  if(magnitude>.38) grad*=.38/magnitude;
+
+  return normalize(n-grad);
+}
+
+float selfShadow(vec3 p,vec3 n){
+  vec2 uv=(p.xy+CAST*p.z)/WORLD+.5;
+  vec2 stepUV=1./vec2(textureSize(shadowTex,0));
+  float receiver=.5+p.z*.42;
+  float bias=.006+.009*(1.-abs(n.z));
+
+  float result=0.;
+  for(int j=0;j<4;j++){
+    vec2 d=vec2(
+      (j==0||j==2)?-1.:1.,
+      (j<2)?-1.:1.
+    );
+
+    vec4 sampleDepth=textureLod(shadowTex,uv+d*stepUV*.74,.0);
+    result+=smoothstep(bias,bias+.016,sampleDepth.r-receiver);
+  }
+  return result*.25;
+}
+
+vec3 tonemap(vec3 x){
+  x=max(x,vec3(0.));
+  vec3 a=(x*(2.51*x+.03))/(x*(2.43*x+.59)+.14);
+  return pow(clamp(a,0.,1.),vec3(.454545));
+}
+
+void main(){
+  vec3 n=normalize(N+vec3(0.,0.,1.e-8));
+  vec3 view=normalize(vec3(-P.xy*.046,1.));
+
+  // Opaque metal first, then the actual transparent gel and glass surfaces.
+  if((materialPass==0 && K>=4)||(materialPass==1 && K!=4)||(materialPass==2 && K!=5)) discard;
+  if(K>=4 && dot(n,view)<0.0) discard;
+  if(dot(n,view)<0.) n=-n;
+  if(K==4 || K==5){
+    float nv=clamp(dot(n,view),0.,1.);
+    vec3 r=reflect(-view,n);
+    float tilt=optical.y*.13+.12*sin(optical.x*.77);
+    r.xz=mat2(cos(tilt),-sin(tilt),sin(tilt),cos(tilt))*r.xz;
+    float F=.035+.965*pow(1.-nv,5.);
+    float key=card(r,vec3(-.61,.58,.68),vec2(.28,.48),.085,-.19);
+    float rim=card(r,vec3(.92,.217,.325),vec2(.12,.67),.047,.13);
+    if(K==4){
+      // Absorption varies with a local chord length; blush rose syrup, not opaque paint.
+      float chord=sqrt(max(.0,nv))*.83+.10;
+      vec3 transmission=exp(-vec3(.10,.67,.56)*chord);
+      vec3 blush=mix(vec3(.94,.57,.62),vec3(1.,.84,.82),1.-chord);
+      vec3 color=blush*.73+transmission*.13;
+      float nl=max(0.,dot(n,normalize(vec3(-.45,.64,.64))));
+      color+=vec3(.08,.06,.048)*nl;
+      float reflected=clamp(F*.77+key*.33+rim*.24,0.,.76);
+      color=mix(color,vec3(.995,.982,.955),reflected);
+      float meniscus=pow(1.-nv,2.2)*(1.-F);
+      color=mix(color,vec3(.89,.45,.53),meniscus*.19);
+      float alpha=clamp(.26+.55*chord+F*.18+key*.17,.23,.9);
+      frag=vec4(color*alpha,alpha);
+    }else{
+      // Thin translucent creamy wax lining, with a glass-like polished meniscus.
+      float edgeStrength=smoothstep(.15,.95,1.-nv);
+      vec3 color=mix(vec3(.88,.76,.63),vec3(.99,.955,.88),clamp(.24+F+key*.74+rim*.65,0.,1.));
+      float alpha=clamp(.27+.36*edgeStrength+F*.28+key*.20+rim*.16,.24,.84);
+      frag=vec4(color*alpha,alpha);
+    }
+    return;
+  }
+
+  float rough=.15;
+  float ao=1.;
+  float height=0.;
+  float satin=0.;
+  vec3 gold=vec3(.987,.551,.177);
+
+  if(K==0){
+    vec3 q=normalize(Q+vec3(0.,0.,1.e-8));
+    float lat=.957*q.y+.257*q.z-.134*q.x+.043*q.x*q.x;
+
+    float bandIndex=clamp(floor((.183-lat)/.177+.5),0.,5.);
+    float d=lat-.183+.177*bandIndex;
+
+    float width=clamp(fwidth(lat)*1.2,.0028,.05);
+
+    float raised=bell(d/.048);
+    float groove=bell((d+.047)/(.019+width*.82));
+    float lip=bell((d-.045)/(.014+width*.56));
+
+    float cap=dot(q,vec3(.221,.774,.593))-.751;
+    float capRim=bell(cap/.021);
+    float capCut=bell((cap+.032)/(.009+width*.52));
+
+    float seam=q.x+.481+.177*q.y+.173*q.y*q.y+.043*q.z;
+    float seamMask=1.-smoothstep(.25,.45,lat);
+    float joinLine=bell(seam/(.021+width*.55))*seamMask;
+    float joinLip=bell((abs(seam)-.036)/(.011+width*.52))*seamMask;
+
+    float socket=dot(q,normalize(vec3(.49,.68,.54)))-.951;
+    float socketRim=bell(socket/.0098);
+    float socketCut=bell((socket+.014)/.0068);
+
+    float upper=dot(q,normalize(vec3(-.316,.914,.247)))-.945;
+    float ornament=bell(upper/.008)*smoothstep(.24,.58,lat);
+
+    height=
+       .0033*raised-.0011*groove+.0007*lip+
+       .0075*capRim-.0038*capCut-
+       .0056*joinLine+.0029*joinLip+
+       .0049*socketRim-.0038*socketCut+
+       .0027*ornament;
+
+    ao*=1.-.28*groove;
+    ao*=1.-.46*capCut;
+    ao*=1.-.49*joinLine;
+    ao*=1.-.51*socketCut;
+    ao*=.975+.025*raised;
+
+    float brushPhase=145.*lat+.65*sin(21.*q.x+q.z*9.);
+    float brush=sin(brushPhase)*(1.-smoothstep(.6,2.2,fwidth(brushPhase)));
+    float grain=sin(q.x*13.+sin(q.z*11.))*sin(q.y*17.)*.5;
+
+    // No subpixel bump/noise: warm, clean metallic foils and soft wax cut edges.
+    height+=grain*.000025;
+    rough=.211+.012*grain+.016*(1.-raised);
+    satin=.225;
+    gold=mix(gold,vec3(1.,.633,.228),.16+.14*raised);
+  }
+  else if(K==1){
+    float u=Q.x;
+    float along=Q.y;
+    float t=fract(Q.z);
+
+    float leading=bell((u-.12)/.053);
+    float recess=bell((u-.21)/.042);
+    float edge=smoothstep(.0,.12,u)*(1.-smoothstep(.88,1.,u));
+
+    float hairPhase=u*65.+along*3.9+t*10.;
+    float hair=sin(hairPhase)*(1.-smoothstep(.52,2.6,fwidth(hairPhase)));
+    height=.00145*leading-.0006*recess;
+
+    ao*=.718+.282*edge;
+    ao*=1.-.23*recess;
+    ao*=.78+.22*smoothstep(.0,.21,along);
+    ao*=1.-.089*smoothstep(.89,1.,along);
+
+    satin=.28+.19*(1.-edge);
+    rough=.224+.010*sin(t*6.);
+
+    gold=mix(vec3(.966,.523,.171),vec3(1.,.749,.378),.29+.31*along);
+  }
+  else if(K==2){
+    gold=vec3(1.,.592,.209);
+    rough=.155;
+
+    if(Q.z>.5){
+      float inset=bell((Q.x-.402)/.047);
+      ao*=1.-.43*inset;
+      height=-.0034*inset;
+    }
+  }
+  else {
+    vec3 face=cross(dFdx(P),dFdy(P));
+    n=normalize(face+vec3(0.,0.,1.e-8));
+    if(dot(n,view)<0.) n=-n;
+
+    // Creamy wax-like cut substrate: continuous muted warm tone, not particle noise.
+    float ndv=clamp(dot(n,view),0.,1.);
+    float nl=max(0.,dot(n,normalize(vec3(-.38,.49,.79))));
+    vec3 wax=mix(vec3(.67,.50,.33),vec3(.94,.83,.68),.56+.44*nl);
+    wax=mix(wax,vec3(.99,.89,.75),pow(1.-ndv,2.)*.26);
+    frag=vec4(wax,1.);
+    return;
+  }
+
+  n=bumpNormal(n,P,height);
+  rough=clamp(rough+min(.28,length(dFdx(n))+length(dFdy(n)))*.55,.12,.49);
+
+  vec3 reflection=reflect(-view,n);
+
+  float ax=optical.y*.20+.195*sin(optical.x*.77)+.035*sin(optical.x*1.26);
+  float ay=optical.z*.13+.090*sin(optical.x*.53+1.8);
+
+  reflection.xz=mat2(cos(ax),-sin(ax),sin(ax),cos(ax))*reflection.xz;
+  reflection.yz=mat2(cos(ay),-sin(ay),sin(ay),cos(ay))*reflection.yz;
+
+  vec3 env=studio(reflection,rough);
+
+  float nl=max(.0,dot(n,normalize(vec3(-.42,.65,.703))));
+  float nv=clamp(dot(n,view),.0,1.);
+
+  float shadow=selfShadow(P,n);
+  float fresnel=pow(1.-nv,5.);
+  vec3 F=mix(gold,vec3(.991,.953,.84),fresnel*.72);
+
+  vec3 diffuse=gold*(.103+.243*nl);
+  vec3 light=F*env*(.89+.137*nl);
+
+  light=mix(light,diffuse+light*.55,satin);
+  light+=gold*(.027+.049*nl);
+  light*=mix(1.,.56,shadow);
+
+  float silhouette=smoothstep(.0,.178,nv);
+  light*=.62+.38*silhouette;
+
+  if(K==1){
+    float rim=pow(1.-nv,2.);
+    light+=vec3(.126,.085,.029)*rim;
+  }
+
+  light*=ao;
+  frag=vec4(tonemap(light),1.);
+}
+`;
+
+const membraneVS=GLSL+`
+layout(location=0) in vec3 aPosition;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in vec3 aMaterial;
+layout(location=3) in float aBack;
+
+out vec3 P;
+out vec3 N;
+out vec2 ST;
+out float stress;
+out float backZ;
+
+void main(){
+  P=aPosition;
+  N=aNormal;
+  ST=aMaterial.xy;
+  stress=aMaterial.z;
+  backZ=aBack;
+  gl_Position=vec4(aPosition.xy*(2./WORLD),0.,1.);
+}
+`;
+
+const backFS=GLSL+`
+in vec3 P;
+in vec3 N;
+in vec2 ST;
+in float stress;
+in float backZ;
+
+uniform sampler2D skyTex;
+uniform sampler2D shadowTex;
+uniform sampler2D creaseTex;
+uniform float pixel;
+
+out vec4 frag;
+
+void main(){
+  vec2 uv=gl_FragCoord.xy*pixel/WORLD;
+  vec2 st=ST/(BAG*2.)+.5;
+
+  vec2 crease=(texture(creaseTex,st).rg-.5)*3.35;
+  vec2 slope=vec2(dFdx(backZ),dFdy(backZ))/pixel;
+
+  vec2 offset=(crease*.004+slope*.008)/WORLD;
+  vec4 base=texture(skyTex,clamp(uv+offset,vec2(.001),vec2(.999)));
+
+  vec2 shadowUV=(P.xy+CAST*backZ)/WORLD+.5;
+
+  float sharp=textureLod(shadowTex,shadowUV,1.15).a;
+  float medium=textureLod(shadowTex,shadowUV,2.67).a;
+  float soft=textureLod(shadowTex,shadowUV,4.19).a;
+
+  float occlusion=.104*sharp+.063*medium+.038*soft;
+
+  base=coat(base,vec3(.315,.217,.128),occlusion);
+  base=coat(base,vec3(.786,.722,.636),.017+.012*abs(crease.y));
+
+  float ridges=smoothstep(.18,.84,length(crease));
+  base=coat(base,vec3(.601,.561,.496),ridges*.054);
+
+  frag=base;
+}
+`;
+
+const frontFS=GLSL+`
+in vec3 P;
+in vec3 N;
+in vec2 ST;
+in float stress;
+in float backZ;
+
+uniform sampler2D sceneTex;
+uniform sampler2D creaseTex;
+uniform vec4 optical;
+uniform vec4 finger[2];
+uniform vec4 rupture; // event center xy, elapsed, strength
+uniform float pixel;
+
+out vec4 frag;
+
+float lineAt(float d,float width){
+  return 1.-smoothstep(width,width+pixel*.88,abs(d));
+}
+
+void main(){
+  vec2 uv=gl_FragCoord.xy*pixel/WORLD;
+  vec2 st=ST/(2.*BAG)+.5;
+  vec4 fold=texture(creaseTex,st);
+
+  vec2 border=BAG-abs(ST);
+  float toothPhase=(ST.x+.064)*24.;
+  float tooth=.0042*(.5+.5*cos(toothPhase*2.*PI)*(1.-smoothstep(.20,.55,fwidth(toothPhase))));
+  float outer=min(border.x,border.y-tooth);
+  float mask=smoothstep(-pixel*.24,pixel*.88,outer);
+
+  float seamDistance=min(border.x-.078,border.y-.158);
+  float seam=1.-smoothstep(-pixel,pixel,seamDistance);
+
+  float rim=1.-smoothstep(.02,.43,min(border.x,border.y));
+  float inner=smoothstep(-.032,.042,seamDistance);
+
+  vec2 slope=(fold.rg-.5)*3.4;
+  slope*=.86+.47*rim+.93*clamp(stress,0.,1.);
+
+  float crumple=0.;
+  float press=0.;
+
+  for(int i=0;i<2;i++){
+    vec2 v=P.xy-finger[i].xy;
+    float d=length(v);
+    float power=finger[i].z;
+    float radius=max(.15,finger[i].w);
+
+    float w=exp(-sq(d/(radius*1.52)))*power;
+    float a=atan(v.y,v.x+.00001);
+
+    float fanPhase=6.*a+1.6*sin(2.*a+d*5.)+d*13.;
+    float fan=sin(fanPhase)*(1.-smoothstep(.9,2.8,fwidth(fanPhase)));
+    float crease=pow(max(.0,fan),3.);
+
+    crumple+=.021*w*crease*smoothstep(.035,.165,d);
+    crumple-=.004*w*bell((d-radius*.73)/.047);
+    press+=w;
+  }
+
+  vec2 dynamicSlope=vec2(dFdx(crumple),dFdy(crumple))/pixel;
+
+  vec3 n=normalize(N);
+  n=normalize(vec3(
+    n.xy-slope*.96-dynamicSlope*.95,
+    max(.103,n.z)
+  ));
+
+  vec3 view=normalize(vec3(-P.xy*.037,1.));
+  vec3 r=reflect(-view,n);
+
+  float nv=sat(dot(n,view));
+  float fres=.032+.968*pow(1.-nv,4.6);
+
+  float bendStrength=.006+.036*stress+.039*press;
+  float thickness=clamp(P.z-backZ,.025,1.34);
+
+  vec2 bend=-n.xy/(.79+max(.1,n.z))*bendStrength;
+  bend*=inner*(.67+.36*thickness);
+
+  vec2 sampleUV=clamp(uv+bend/WORLD,vec2(.001),vec2(.999));
+  vec4 base=texture(sceneTex,sampleUV);
+
+  vec4 second=texture(sceneTex,clamp(
+    sampleUV+n.xy*.0045/WORLD,vec2(.001),vec2(.999)
+  ));
+
+  base=mix(base,second,.037+.048*fres);
+
+  float tilt=optical.y*.092+.103*sin(optical.x*.77);
+  r.xz=mat2(cos(tilt),-sin(tilt),sin(tilt),cos(tilt))*r.xz;
+
+  float key=card(
+    r,vec3(-.539,.631,.562),vec2(.246,.692),.036,-.347
+  );
+
+  float strip=card(
+    r,vec3(.873,.22,.51),vec2(.069,.85),.021,.226
+  );
+
+  float top=card(
+    r,vec3(-.11,.935,.405),vec2(.726,.075),.03,.018
+  );
+
+  float darkFlag=card(
+    r,vec3(.437,-.241,.899),vec2(.137,.681),.058,-.245
+  );
+
+  float fineStripe=bell((r.x+.275*r.y+.47)/.037)*
+                    smoothstep(-.25,.45,r.z);
+
+  float creaseStrength=clamp(length(slope)*.98+min(.55,length(dynamicSlope))*.48,0.,1.);
+  // Moving narrow studio strip: exclusively revealed by actual bent normals or tensile ridges.
+  float tensile=clamp(stress*.62+press*.30,0.,1.);
+  float bent=smoothstep(.085,.46,creaseStrength);
+  float softBox=card(r,vec3(-.335,.264,.903),vec2(.078,.86),.027,-.36);
+  float reflectedEdge=card(r,vec3(.52,-.38,.765),vec2(.053,.79),.029,.21);
+  float longShadow=card(r,vec3(-.28,.37,.904),vec2(.125,.9),.052,-.36);
+  float rimGloss=bell((r.x+.42*r.y-.51)/(.055+min(.06,fwidth(r.x+.42*r.y))))*smoothstep(.1,.51,r.z);
+  float foldDark=smoothstep(.22,.81,creaseStrength);
+  float valley=smoothstep(.535,.22,fold.b);
+
+  float absorption=
+    .008+
+    .019*thickness+
+    .083*foldDark+
+    .044*valley+
+    .095*darkFlag+
+    .065*longShadow*bent+
+    .053*creaseStrength*tensile+
+    .042*rim+
+    .068*stress*creaseStrength;
+
+  base=coat(base,vec3(.435,.389,.328),absorption*.62);
+
+  float reflection=
+    fres*(.22+.70*rim)+
+    (.060+.33*creaseStrength+.12*rim)*key+
+    (.075+.47*creaseStrength+.14*rim)*strip+
+    (.046+.19*bent+.09*rim)*top+
+    (.012+.19*creaseStrength)*fineStripe+
+    (.012+.40*bent+.17*tensile)*softBox+
+    (.02+.20*bent+.17*rim)*reflectedEdge+
+    rimGloss*(.052*rim+.18*bent);
+
+  // Tension reveals a moving ribbon on the actual bent normals rather than a painted cursor flash.
+  reflection+=.015*stress+.198*press*creaseStrength+clamp(stress,0.,1.)*.16*strip;
+  reflection+=.041*max(.0,-slope.y)*rim;
+
+  // A brief refractive tension-release ripple confined to film near the actual break.
+  float age=rupture.z;
+  float dist=length((P.xy-rupture.xy)*vec2(.95,1.23));
+  float shell=bell((dist-(.035+.96*age))/.046);
+  float after=bell((dist-(.012+.65*age))/.028);
+  float pulse=rupture.w*exp(-6.7*age)*(shell*.64+after*.23);
+  reflection+=pulse*(.34+.66*creaseStrength);
+  base=coat(base,vec3(.998,.996,.984),min(.86,reflection));
+
+  // 热封：横向压棱、双边熔接线、斜向滚轮齿纹。
+  float horizontal=step(border.y-.158,border.x-.078);
+  float depth=mix(border.x,border.y,horizontal);
+  float along=mix(ST.y,ST.x,horizontal);
+
+  float ribFreq=mix(20.,18.,horizontal);
+  float rp=depth*ribFreq*2.*PI+.16*sin(along*12.);
+  float rib=.5+.5*cos(rp)*(1.-smoothstep(.45,2.3,fwidth(rp)));
+  float da=along*75.+depth*48.;
+  float db=along*66.-depth*55.;
+  float diamond=(.5+.5*sin(da)*(1.-smoothstep(.45,2.3,fwidth(da))))*(.5+.5*cos(db)*(1.-smoothstep(.45,2.3,fwidth(db))));
+
+  float weld=seam*(
+    .104+.071*rib+.029*diamond+
+    .026*(fold.a-.5)+.038*rim
+  );
+
+  base=coat(base,vec3(.578,.536,.473),weld);
+  base=coat(base,vec3(1.,.998,.978),seam*(.17+.27*pow(rib,2.)));
+
+  float seamLine=lineAt(seamDistance,.0039);
+  float secondLine=lineAt(seamDistance-.020,.0022);
+  float edgeLine=lineAt(outer-.008,.003);
+
+  base=coat(base,vec3(.414,.368,.299),
+            .26*seamLine+.16*secondLine+.31*edgeLine);
+
+  base=coat(base,vec3(1.,.997,.979),
+            .53*lineAt(seamDistance+.011,.0041)+
+            .38*lineAt(outer-.016,.0038));
+
+  float contact=smoothstep(.1,.35,press)*bell((nv-.73)/.19);
+  base=coat(base,vec3(1.,.983,.932),contact*.18);
+
+  frag=base*mask;
+}
+`;
+
+const fullVS=GLSL+`
+void main(){
+  vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));
+  gl_Position=vec4(p*2.-1.,0.,1.);
+}
+`;
+
+const groundFS=GLSL+`
+uniform float pixel;
+out vec4 frag;
+
+float rectDistance(vec2 p,vec2 halfSize){
+  vec2 d=abs(p)-halfSize;
+  return length(max(d,vec2(0.)))+min(max(d.x,d.y),0.);
+}
+
+void main(){
+  vec2 p=gl_FragCoord.xy*pixel-WORLD*.5;
+  vec2 q=p;
+
+  float d=rectDistance(q-vec2(.011,-.012),BAG-vec2(.035));
+  float d0=rectDistance(q,BAG);
+
+  float outside=smoothstep(-.078,.029,d0);
+  float shadow=.123*exp(-max(d,0.)*32.)+
+               .029*exp(-max(d,0.)*11.);
+
+  shadow*=outside;
+  shadow*=1.-smoothstep(.11,.26,max(d,0.));
+
+  frag=vec4(vec3(.376,.296,.203)*shadow,shadow);
+}
+`;
+
+/* ─────────────────── WebGL 资源与渲染通道 ─────────────────── */
+
+function createRenderer(){
+  const programs=[];
+  const textures=[];
+  const buffers=[];
+  const arrays=[];
+  const targets=[];
+
+  let surface=null;
+  let shadow=null;
+  let size=1;
+  let bgReadable=false;
+
+  const scratch=document.createElement('canvas');
+  const pointerUniform=new Float32Array(8);
+
+  function shader(type,source){
+    const s=gl.createShader(type);
+    gl.shaderSource(s,type===gl.FRAGMENT_SHADER?source.replace("#version 300 es","#version 300 es\n#define HAS_DERIVAA 1"):source);
+    gl.compileShader(s);
+
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)){
+      const error=gl.getShaderInfoLog(s);
+      gl.deleteShader(s);
+      throw new Error(error);
+    }
+    return s;
+  }
+
+  function program(vs,fs){
+    const vertex=shader(gl.VERTEX_SHADER,vs);
+    const fragment=shader(gl.FRAGMENT_SHADER,fs);
+    const id=gl.createProgram();
+
+    gl.attachShader(id,vertex);
+    gl.attachShader(id,fragment);
+    gl.linkProgram(id);
+
+    gl.deleteShader(vertex);
+    gl.deleteShader(fragment);
+
+    if(!gl.getProgramParameter(id,gl.LINK_STATUS)){
+      const error=gl.getProgramInfoLog(id);
+      gl.deleteProgram(id);
+      throw new Error(error);
+    }
+
+    programs.push(id);
+    return {id,locations:Object.create(null)};
+  }
+
+  function uniform(p,name){
+    if(!(name in p.locations)){
+      p.locations[name]=gl.getUniformLocation(p.id,name);
+    }
+    return p.locations[name];
+  }
+
+  const pDepth=program(objectVS,shadowFS);
+  const pGold=program(objectVS,metalFS);
+  const pBack=program(membraneVS,backFS);
+  const pFront=program(membraneVS,frontFS);
+  const pGround=program(fullVS,groundFS);
+
+  function makeTexture(mipmap=false){
+    const t=gl.createTexture();
+    textures.push(t);
+
+    gl.bindTexture(gl.TEXTURE_2D,t);
+
+    gl.texParameteri(
+      gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,
+      mipmap?gl.LINEAR_MIPMAP_LINEAR:gl.LINEAR
+    );
+
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+
+    return t;
+  }
+
+  function removeTexture(t){
+    const i=textures.indexOf(t);
+    if(i>=0) textures.splice(i,1);
+    gl.deleteTexture(t);
+  }
+
+  function useTexture(p,name,t,slot){
+    gl.activeTexture(gl.TEXTURE0+slot);
+    gl.bindTexture(gl.TEXTURE_2D,t);
+    gl.uniform1i(uniform(p,name),slot);
+  }
+
+  const crease=makeTexture(true);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
+  gl.texImage2D(
+    gl.TEXTURE_2D,0,gl.RGBA8,
+    creaseTexture.size,creaseTexture.size,
+    0,gl.RGBA,gl.UNSIGNED_BYTE,creaseTexture.pixels
+  );
+  gl.generateMipmap(gl.TEXTURE_2D);
+
+  const sky=makeTexture(false);
+
+  function emptySky(){
+    gl.bindTexture(gl.TEXTURE_2D,sky);
+    gl.texImage2D(
+      gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,
+      gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([0,0,0,0])
+    );
+    bgReadable=false;
+  }
+  emptySky();
+
+  function makeBatch(batch,staticIndex){
+    const vao=gl.createVertexArray();
+    const vbo=gl.createBuffer();
+    const ibo=gl.createBuffer();
+
+    arrays.push(vao);
+    buffers.push(vbo,ibo);
+
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER,vbo);
+
+    gl.bufferData(gl.ARRAY_BUFFER,batch.data.byteLength,gl.DYNAMIC_DRAW);
+
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ibo);
+
+    if(staticIndex){
+      gl.bufferData(
+        gl.ELEMENT_ARRAY_BUFFER,
+        batch.index.subarray(0,batch.k),
+        gl.STATIC_DRAW
+      );
+    } else {
+      gl.bufferData(
+        gl.ELEMENT_ARRAY_BUFFER,
+        batch.index.byteLength,
+        gl.DYNAMIC_DRAW
+      );
+    }
+
+    for(let i=0;i<4;i++){
+      gl.enableVertexAttribArray(i);
+      gl.vertexAttribPointer(i,i===3?1:3,gl.FLOAT,false,40,i*12);
+    }
+
+    gl.bindVertexArray(null);
+
+    return {batch,vao,vbo,ibo,staticIndex};
+  }
+
+  const goldBatch=makeBatch(solid,false);
+  const filmBatch=makeBatch(membrane,true);
+
+  function upload(b){
+    const batch=b.batch;
+
+    if(batch.n*10>batch.data.length || batch.k>batch.index.length){
+      throw new Error('几何缓冲容量不足');
+    }
+
+    gl.bindVertexArray(b.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER,b.vbo);
+
+    if(batch.n){
+      gl.bufferSubData(gl.ARRAY_BUFFER,0,batch.data,0,batch.n*10);
+    }
+
+    if(!b.staticIndex && batch.k){
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,b.ibo);
+      gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER,0,batch.index,0,batch.k);
+    }
+  }
+
+  function drawBatch(b){
+    gl.bindVertexArray(b.vao);
+    gl.drawElements(gl.TRIANGLES,b.batch.k,gl.UNSIGNED_INT,0);
+  }
+
+  function target(w,h,samples=0,mip=false){
+    const tex=makeTexture(mip);
+
+    gl.texImage2D(
+      gl.TEXTURE_2D,0,gl.RGBA8,w,h,0,
+      gl.RGBA,gl.UNSIGNED_BYTE,null
+    );
+
+    const resolved=gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER,resolved);
+
+    gl.framebufferTexture2D(
+      gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,
+      gl.TEXTURE_2D,tex,0
+    );
+
+    const obj={
+      w,h,tex,resolved,draw:resolved,
+      color:null,depth:null,samples
+    };
+
+    if(samples>0){
+      obj.draw=gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER,obj.draw);
+
+      obj.color=gl.createRenderbuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER,obj.color);
+
+      gl.renderbufferStorageMultisample(
+        gl.RENDERBUFFER,samples,gl.RGBA8,w,h
+      );
+
+      gl.framebufferRenderbuffer(
+        gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,
+        gl.RENDERBUFFER,obj.color
+      );
+    }
+
+    obj.depth=gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER,obj.depth);
+
+    if(samples>0){
+      gl.renderbufferStorageMultisample(
+        gl.RENDERBUFFER,samples,gl.DEPTH_COMPONENT16,w,h
+      );
+    } else {
+      gl.renderbufferStorage(
+        gl.RENDERBUFFER,gl.DEPTH_COMPONENT16,w,h
+      );
+    }
+
+    gl.framebufferRenderbuffer(
+      gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,obj.depth
+    );
+
+    targets.push(obj);
+
+    if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){
+      destroyTarget(obj);
+      if(samples>0) return target(w,h,0,mip);
+      throw new Error('WebGL 渲染目标不可用');
+    }
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+    return obj;
+  }
+
+  function destroyTarget(t){
+    if(!t) return;
+
+    const index=targets.indexOf(t);
+    if(index>=0) targets.splice(index,1);
+
+    if(t.draw!==t.resolved) gl.deleteFramebuffer(t.draw);
+    gl.deleteFramebuffer(t.resolved);
+
+    if(t.color) gl.deleteRenderbuffer(t.color);
+    if(t.depth) gl.deleteRenderbuffer(t.depth);
+
+    removeTexture(t.tex);
+  }
+
+  function beginTarget(t){
+    gl.bindFramebuffer(gl.FRAMEBUFFER,t.draw);
+    gl.viewport(0,0,t.w,t.h);
+    gl.clearColor(0,0,0,0);
+    gl.clearDepth(1);
+    gl.depthMask(true);
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  }
+
+  function resolve(t){
+    if(!t.samples) return;
+
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER,t.draw);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,t.resolved);
+
+    gl.blitFramebuffer(
+      0,0,t.w,t.h,0,0,t.w,t.h,
+      gl.COLOR_BUFFER_BIT,gl.NEAREST
+    );
+  }
+
+  shadow=target(640,640,0,true);
+
+  function uploadBackground(){
+    if(!imageReady){
+      emptySky();
+      return;
+    }
+
+    const rect=stage.getBoundingClientRect();
+
+    scratch.width=size;
+    scratch.height=size;
+
+    const ctx=scratch.getContext('2d',{willReadFrequently:true});
+    const sx=cloud.width/max(1,rect.width);
+    const sy=cloud.height/max(1,rect.height);
+
+    ctx.fillStyle='#fffdf8';
+    ctx.fillRect(0,0,size,size);
+
+    ctx.drawImage(
+      cloud,
+      (layout.left-rect.left)*sx,
+      (layout.top-rect.top)*sy,
+      layout.side*sx,
+      layout.side*sy,
+      0,0,size,size
+    );
+
+    try {
+      ctx.getImageData(0,0,1,1);
+
+      gl.bindTexture(gl.TEXTURE_2D,sky);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);
+
+      gl.texImage2D(
+        gl.TEXTURE_2D,0,gl.RGBA8,
+        gl.RGBA,gl.UNSIGNED_BYTE,scratch
+      );
+
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
+      bgReadable=true;
+    } catch(_){
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
+      emptySky();
+    }
+  }
+
+  function resize(n){
+    if(!surface || n!==size){
+      size=n;
+      canvas.width=n;
+      canvas.height=n;
+
+      destroyTarget(surface);
+
+      const colorSamples=Array.from(
+        gl.getInternalformatParameter(
+          gl.RENDERBUFFER,gl.RGBA8,gl.SAMPLES
+        )||[]
+      );
+
+      const depthSamples=Array.from(
+        gl.getInternalformatParameter(
+          gl.RENDERBUFFER,gl.DEPTH_COMPONENT16,gl.SAMPLES
+        )||[]
+      );
+
+      const available=colorSamples.filter(s=>depthSamples.includes(s));
+      const wanted=n<850?4:quality<.91?0:n>1600?2:4;
+      const samples=max(0,...available.filter(s=>s<=wanted));
+
+      surface=target(n,n,samples,false);
+    }
+
+    const shadowSide=quality<.91?384:n>1000?1024:768;
+    if(shadow.w!==shadowSide){
+      destroyTarget(shadow);
+      shadow=target(shadowSide,shadowSide,0,true);
+    }
+    uploadBackground();
+  }
+
+  function useOptical(p){
+    gl.uniform4f(
+      uniform(p,'optical'),
+      reduceMotion.matches?0:(performance.now()*.001)%3600,
+      light.x,light.y,VIEW/size
+    );
+  }
+
+  function depthPass(mask=false){
+    beginTarget(shadow);
+
+    gl.disable(gl.BLEND);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+
+    gl.useProgram(pDepth.id);
+    gl.uniform2f(
+      uniform(pDepth,'shear'),
+      mask?0:.102,mask?0:-.116
+    );
+
+    drawBatch(goldBatch);
+  }
+
+  function render(geometryDirty=true){
+    if(geometryDirty){upload(goldBatch);upload(filmBatch);}
+
+    gl.disable(gl.CULL_FACE);
+    gl.disable(gl.SCISSOR_TEST);
+
+    // 1. 从斜向面积光视点产生实时投影与接触遮挡。
+    if(geometryDirty)depthPass(false);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D,shadow.tex);
+    if(geometryDirty)gl.generateMipmap(gl.TEXTURE_2D);
+
+    // 2. 背膜、折射背景与包装内物体。
+    beginTarget(surface);
+
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+
+    gl.useProgram(pBack.id);
+
+    useTexture(pBack,'skyTex',sky,0);
+    useTexture(pBack,'shadowTex',shadow.tex,1);
+    useTexture(pBack,'creaseTex',crease,2);
+
+    gl.uniform1f(uniform(pBack,'pixel'),VIEW/size);
+    drawBatch(filmBatch);
+
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+
+    gl.useProgram(pGold.id);
+    gl.uniform2f(uniform(pGold,'shear'),0,0);
+    useTexture(pGold,'shadowTex',shadow.tex,1);
+    useOptical(pGold);
+
+    gl.uniform1i(uniform(pGold,'materialPass'),0);
+    drawBatch(goldBatch);
+    if(brokenCount>0){
+      gl.enable(gl.BLEND);
+      gl.blendEquation(gl.FUNC_ADD);
+      gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthMask(false);
+      gl.uniform1i(uniform(pGold,'materialPass'),1);drawBatch(goldBatch);
+      gl.uniform1i(uniform(pGold,'materialPass'),2);drawBatch(goldBatch);
+      gl.depthMask(true);gl.disable(gl.BLEND);
+    }
+    resolve(surface);
+
+    // 3. 外部软阴影和实际前膜折射。
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+    gl.viewport(0,0,size,size);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+
+    gl.clearColor(0,0,0,0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    gl.useProgram(pGround.id);
+    gl.uniform1f(uniform(pGround,'pixel'),VIEW/size);
+    gl.bindVertexArray(null);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+
+    gl.enable(gl.BLEND);
+    gl.blendEquation(gl.FUNC_ADD);
+    gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+
+    gl.useProgram(pFront.id);
+    useTexture(pFront,'sceneTex',surface.tex,0);
+    useTexture(pFront,'creaseTex',crease,2);
+
+    useOptical(pFront);
+    gl.uniform1f(uniform(pFront,'pixel'),VIEW/size);
+
+    pointerUniform.fill(0);
+    let n=0;
+
+    for(const h of hands.values()){
+      if(n>=2) break;
+
+      pointerUniform[n*4]=h.x;
+      pointerUniform[n*4+1]=h.y;
+      pointerUniform[n*4+2]=h.force;
+      pointerUniform[n*4+3]=.24+.13*h.force;
+
+      n++;
+    }
+
+    gl.uniform4fv(uniform(pFront,'finger[0]'),pointerUniform);
+    const ra=max(0,(performance.now()-r4Rupture.at)*.001);
+    gl.uniform4f(uniform(pFront,'rupture'),r4Rupture.x,r4Rupture.y,min(ra,5),
+      reduceMotion.matches?0:(ra<.72?1:0));
+
+    drawBatch(filmBatch);
+    gl.disable(gl.BLEND);
+    gl.bindVertexArray(null);
+  }
+
+  function mask(){
+    depthPass(true);
+
+    const pixels=new Uint8Array(shadow.w*shadow.h*4);
+
+    gl.readPixels(
+      0,0,shadow.w,shadow.h,gl.RGBA,gl.UNSIGNED_BYTE,pixels
+    );
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+    gl.viewport(0,0,size,size);
+    gl.disable(gl.DEPTH_TEST);
+
+    cachedIdleMesh=false; // audit mask temporarily overwrote the directional depth target
+    return {pixels,width:shadow.w,height:shadow.h};
+  }
+
+  function stats(){
+    return {
+      programs:programs.length,
+      textures:textures.length,
+      buffers:buffers.length,
+      vertexArrays:arrays.length,
+      renderTargets:targets.length,
+      MSAA:surface?.samples||0,
+      resolution:size,
+      backgroundReadable:bgReadable,
+      vertices:solid.n,
+      triangles:solid.k/3,
+      activeNodes:nodes.reduce((a,p)=>a+(p.active?1:0),0),
+      fragmentCount:brokenCount,
+      soundVoices:audio.count()
+    };
+  }
+
+  function dispose(){
+    for(const t of [...targets]) destroyTarget(t);
+    for(const t of textures) gl.deleteTexture(t);
+    for(const b of buffers) gl.deleteBuffer(b);
+    for(const a of arrays) gl.deleteVertexArray(a);
+    for(const p of programs) gl.deleteProgram(p);
+
+    scratch.width=scratch.height=1;
+  }
+
+  return {render,resize,dispose,mask,stats};
+}
+
+/* ─────────────────── 自适应与安全区布局 ─────────────────── */
+
+function resize(){
+  resizePending=false;
+
+  const all=stage.getBoundingClientRect();
+  const area=safe.getBoundingClientRect();
+
+  if(all.width<1 || all.height<1) return;
+
+  const dpr=window.devicePixelRatio||1;
+  const bgDPR=min(2,max(1,dpr),min(8192,gl.getParameter(gl.MAX_TEXTURE_SIZE))/max(all.width,all.height));
+
+  const w=max(1,Math.round(all.width*bgDPR));
+  const h=max(1,Math.round(all.height*bgDPR));
+
+  if(cloud.width!==w || cloud.height!==h){
+    cloud.width=w;
+    cloud.height=h;
+  }
+
+  paintCloud();
+
+  const bagWidth=min(
+    area.width*(area.width/area.height<.65?.885:.845),
+    area.height*.557*BX/BY
+  );
+
+  const scale=bagWidth/(BX*2);
+  const side=scale*VIEW;
+
+  const centerX=area.left+area.width*.5;
+  const centerY=area.top+area.height*.474;
+
+  const left=centerX-side*.5;
+  const top=centerY-side*.5;
+
+  const limit=coarse.matches?2.25:3;
+  const deviceScale=min(limit,max(coarse.matches?1.7:1.40,dpr*(coarse.matches?1.12:1.20)));
+  const renderScale=deviceScale*quality;
+
+  const maxRender=min(
+    4096,
+    gl.getParameter(gl.MAX_TEXTURE_SIZE),
+    gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)
+  );
+
+  const pixels=clamp(Math.round(side*renderScale),225,maxRender);
+
+  layout={
+    left,top,side,scale,pixels,
+    width:all.width,height:all.height
+  };
+
+  canvas.style.left=`${left-all.left}px`;
+  canvas.style.top=`${top-all.top}px`;
+  canvas.style.width=`${side}px`;
+  canvas.style.height=`${side}px`;
+
+  if(gpu && !contextLost) gpu.resize(pixels);
+
+  for(const h of hands.values()) anchorHand(h,true);
+  rebuildPair();
+}
+
+function requestResize(){
+  resizePending=true;
+  wake();
+}
+
+listen(window,'resize',requestResize,{passive:true});
+listen(window,'orientationchange',requestResize,{passive:true});
+
+if(window.visualViewport){
+  listen(window.visualViewport,'resize',requestResize,{passive:true});
+}
+
+if(reduceMotion.addEventListener){
+  listen(reduceMotion,'change',()=>wake());
+}
+
+let resizeObserver=null;
+
+if('ResizeObserver' in window){
+  resizeObserver=new ResizeObserver(requestResize);
+  resizeObserver.observe(stage);
+}
+
+/* ───────────────────── 三轮实际验收工具 ───────────────────── */
+
+const auditEnabled=new URLSearchParams(location.search).get('audit')==='1';
+
+function createAudit(){
+  const frames=[];
+  const errors=[];
+  const intervals=[];
+  const activeIntervals=[];
+  const trace=[];
+  const captures=[0,375,750,1125,1500];
+
+  let first=true;
+  let interactionStart=null;
+  let recordingStart=null;
+  let previous=null;
+  let captureIndex=0;
+  let pending=false;
+  let stressRemaining=0;
+  let stressActive=false;
+  let stressInitial=0;
+  let stressResources=null;
+
+  function percentile(a,p){
+    if(!a.length) return null;
+    const sorted=[...a].sort((x,y)=>x-y);
+    return +sorted[min(sorted.length-1,floor((sorted.length-1)*p))].toFixed(2);
+  }
+
+  function timing(a){
+    return {
+      samples:a.length,
+      p50_ms:percentile(a,.5),
+      p95_ms:percentile(a,.95),
+      p99_ms:percentile(a,.99),
+      over25ms:a.filter(t=>t>25).length,
+      over50ms:a.filter(t=>t>50).length
+    };
+  }
+
+  function snapshot(label){
+    if(!gpu || destroyed || contextLost) return null;
+
+    const W=layout.width,H=layout.height;
+    const record=document.createElement('canvas');
+
+    const scale=min(1.5,1152/max(W,H));
+    record.width=max(1,Math.round(W*scale));
+    record.height=max(1,Math.round(H*scale));
+
+    const c=record.getContext('2d',{willReadFrequently:true});
+    c.drawImage(cloud,0,0,record.width,record.height);
+
+    c.drawImage(
+      canvas,
+      layout.left*scale,layout.top*scale,
+      layout.side*scale,layout.side*scale
+    );
+
+    const thumb=document.createElement('canvas');
+    thumb.width=160;
+    thumb.height=max(1,Math.round(H/W*160));
+
+    const thumbContext=thumb.getContext('2d');
+    thumbContext.filter='grayscale(1) blur(.52px)';
+    thumbContext.drawImage(record,0,0,thumb.width,thumb.height);
+
+    const mask=gpu.mask();
+    const pix=mask.pixels;
+    const mw=mask.width,mh=mask.height;
+
+    let count=0,sumX=0,sumY=0;
+    let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+    const luminance=[];
+
+    let rgba=null;
+    try {
+      rgba=c.getImageData(0,0,record.width,record.height).data;
+    } catch(_){}
+
+    let red=0,green=0,blue=0,colors=0;
+
+    for(let j=0;j<mh;j++){
+      for(let i=0;i<mw;i++){
+        const k=(i+j*mw)*4;
+        if(pix[k+3]<128) continue;
+
+        const x=layout.left+(i+.5)/mw*layout.side;
+        const y=layout.top+(1-(j+.5)/mh)*layout.side;
+
+        if(x<0 || y<0 || x>=W || y>=H) continue;
+
+        x0=min(x0,x); y0=min(y0,y);
+        x1=max(x1,x); y1=max(y1,y);
+        sumX+=x; sumY+=y; count++;
+
+        if(rgba && i%2===0 && j%2===0){
+          const u=clamp(floor(x*scale),0,record.width-1);
+          const v=clamp(floor(y*scale),0,record.height-1);
+
+          const offset=(u+v*record.width)*4;
+          const r=rgba[offset],g=rgba[offset+1],b=rgba[offset+2];
+
+          luminance.push(.2126*r+.7152*g+.0722*b);
+
+          red+=r; green+=g; blue+=b;
+          colors++;
+        }
+      }
+    }
+
+    const data={
+      label,
+      viewport:[W,H],
+      mode:phase,
+      time:+time.toFixed(3),
+      pointers:hands.size,
+      fragments:brokenCount,
+      geometryMaskBeforeRefraction:count?{
+        center:[sumX/count/W,sumY/count/H],
+        box:[x0/W,y0/H,x1/W,y1/H],
+        areaRatio:count*(layout.side/mw)*(layout.side/mh)/(W*H)
+      }:null,
+      sampledMeanRGB:colors?[
+        Math.round(red/colors),
+        Math.round(green/colors),
+        Math.round(blue/colors)
+      ]:null,
+      Yprime:colors?{
+        p10:percentile(luminance,.1),
+        p50:percentile(luminance,.5),
+        p90:percentile(luminance,.9)
+      }:null,
+      backgroundPixelsReadable:!!rgba,
+      resources:gpu.stats()
+    };
+
+    const result={data,canvas:record,gray160:thumb};
+    frames.push(result);
+
+    while(frames.length>12){
+      const old=frames.shift();
+      old.canvas.width=old.canvas.height=1;
+      old.gray160.width=old.gray160.height=1;
+    }
+
+    console.info('[掌中飞贼｜采帧]',data);
+    return result;
+  }
+
+  function beginInteraction(){
+    const now=performance.now();
+
+    if(interactionStart===null){
+      interactionStart=now;
+      captureIndex=0;
+    }
+
+    if(recordingStart===null){
+      recordingStart=now;
+      previous=null;
+      intervals.length=0;
+      activeIntervals.length=0;
+    }
+  }
+
+  function report(){
+    const result={
+      userAgent:navigator.userAgent,
+      devicePixelRatio:devicePixelRatio,
+      viewport:[layout.width,layout.height],
+      recordedSeconds:recordingStart===null?0:
+        +((performance.now()-recordingStart)*.001).toFixed(2),
+      allSubmittedFrames:timing(intervals),
+      nonIdleFrames:timing(activeIntervals),
+      replaysCompleted:replayCount,
+      resourceCounts:gpu?.stats(),
+      errors:[...errors]
+    };
+
+    console.info('[掌中飞贼｜真实运行统计]',result);
+    return result;
+  }
+
+  function replay20(){
+    if(hands.size || stressActive) return false;
+
+    stressRemaining=20;
+    stressActive=true;
+    stressInitial=replayCount;
+    stressResources=gpu.stats();
+
+    wake();
+    return true;
+  }
+
+  function tick(ts){
+    if(first && (imageReady||imageFailed)){
+      first=false;
+      snapshot('构图·首帧');
+    }
+
+    if(pending){
+      pending=false;
+      snapshot('手动同机位采帧');
+    }
+
+    if(interactionStart!==null && captureIndex<captures.length){
+      const elapsed=performance.now()-interactionStart;
+
+      if(elapsed>=captures[captureIndex]){
+        snapshot(`交互·${captureIndex*25}% · 实际 ${elapsed.toFixed(1)}ms`);
+        captureIndex++;
+      }
+    }
+
+    if(recordingStart!==null){
+      if(previous!==null){
+        const dt=ts-previous;
+
+        if(dt>0 && dt<1000){
+          intervals.push(dt);
+          if(phase!=='idle') activeIntervals.push(dt);
+        }
+      }
+      previous=ts;
+
+      if(trace.length<5200){
+        const center=grid[gIndex(2,2,2)];
+
+        trace.push({
+          t:performance.now()-recordingStart,
+          phase,
+          fingers:[...hands.values()].map(h=>[
+            h.x,h.y,h.vx,h.vy,h.force
+          ]),
+          ball:[center.x,center.y,center.z],
+          fragments:brokenCount
+        });
+      }
+
+      if(performance.now()-recordingStart>=45000){
+        report();
+        recordingStart=null;
+        previous=null;
+      }
+    }
+
+    if(stressActive){
+      if(hands.size){
+        stressActive=false;
+        console.info('[掌中飞贼] 用户输入已中断自动压力测试。');
+      } else if(phase!=='replay'){
+        if(stressRemaining>0){
+          const c=cells[(stressRemaining*13)%cells.length];
+          fractureCell(c,null);
+
+          const w=wings[stressRemaining%2];
+          const f=w.feathers[5+stressRemaining%17];
+
+          fractureFeather(f,2,null);
+          replay();
+
+          stressRemaining--;
+        } else {
+          stressActive=false;
+
+          console.info('[掌中飞贼｜重聚压力测试结束]',{
+            completed:replayCount-stressInitial,
+            before:stressResources,
+            after:gpu.stats(),
+            errors:[...errors],
+            glError:gl.getError()
+          });
+        }
+      }
+    }
+  }
+
+  listen(window,'error',e=>errors.push(String(e.message)));
+  listen(window,'unhandledrejection',e=>errors.push(String(e.reason)));
+
+  return {
+    frames,trace,errors,
+    tick,report,replay20,beginInteraction,
+    capture(){pending=true;wake();},
+    resources:()=>gpu?.stats(),
+    onPause(){previous=null;},
+    dispose(){
+      for(const f of frames){
+        f.canvas.width=f.canvas.height=1;
+        f.gray160.width=f.gray160.height=1;
+      }
+      frames.length=0;
+      trace.length=0;
+      intervals.length=0;
+      activeIntervals.length=0;
+    }
+  };
+}
+
+const audit=auditEnabled?createAudit():null;
+
+if(audit){
+  window.pocketAudit=audit;
+  console.info(
+    '验收工具已启用。window.pocketAudit.frames 查看采帧；' +
+    'capture() 手动采帧；report() 统计；replay20() 执行重聚压力测试。'
+  );
+}
+
+/* ─────────────────── 帧调度与动态分辨率 ─────────────────── */
+
+let r4Rupture={at:-1e9,x:0,y:0,count:0};
+let cachedIdleMesh=false;
+const performanceWindow=[];
+let lastQualityChange=0;
+
+function adaptResolution(dt,now){
+  if(dt<=0||document.hidden)return;
+  if(phase==='idle'&&!hands.size){
+    if(quality<1&&now-lastQualityChange>1100){quality=1;lastQualityChange=now;resizePending=true;}
+    performanceWindow.length=0;return;
+  }
+  performanceWindow.push(min(dt,600));
+  if(performanceWindow.length<4||now-lastQualityChange<650)return;
+  const sorted=performanceWindow.splice(0).sort((a,b)=>a-b),p75=sorted[floor(sorted.length*.75)];
+  const next=p75>80?max(.85,quality*.85):p75>32?max(.85,quality*.92):p75<17?min(1,quality+.05):quality;
+  if(abs(quality-next)>.01){quality=next;lastQualityChange=now;resizePending=true;}
+}
+
+function wake(){
+  dirty=true;
+  if(!raf && !hidden && !destroyed && !contextLost && gpu){
+    raf=requestAnimationFrame(frame);
+  }
+}
+
+function frame(ts){
+  raf=0;
+
+  if(hidden || destroyed || contextLost || !gpu) return;
+
+  const idle=phase==='idle' && !hands.size;
+
+  if(!dirty && !resizePending && idle && !auditEnabled){
+    if(reduceMotion.matches &&
+       abs(light.tx-light.x)<.001 &&
+       abs(light.ty-light.y)<.001){
+      frameLast=ts;
+      return;
+    }
+
+    if(frameLast && ts-frameLast<30){
+      raf=requestAnimationFrame(frame);
+      return;
+    }
+  }
+
+  const raw=frameLast?max(0,ts-frameLast):1000/60;
+  frameLast=ts;
+
+  try {
+    if(resizePending){resize();cachedIdleMesh=false;}
+
+    dirty=false;
+
+    const elapsed=min(raw*.001,DT*6);
+    accumulator=min(accumulator+elapsed,DT*6);
+
+    let steps=0;
+
+    while(accumulator>=DT-1e-9 && steps<6){
+      simulate();
+      accumulator-=DT;
+      steps++;
+    }
+
+    if(brokenCount>r4Rupture.count){
+      const f=fragments[fragments.length-1];
+      let pos=f?.p?.length?pieceCenter(f.p):[light.x*BX,light.y*BY];
+      r4Rupture.x=pos[0];r4Rupture.y=pos[1];r4Rupture.at=performance.now();
+    }
+    r4Rupture.count=brokenCount;
+    const k=1-exp(-min(.05,elapsed)*9.3);
+
+    light.x+=(light.tx-light.x)*k;
+    light.y+=(light.ty-light.y)*k;
+
+
+    const resting=phase==='idle'&&!hands.size&&phaseTime>.53;
+    const geometryDirty=!resting||!cachedIdleMesh;
+    if(geometryDirty){buildSolid();buildMembrane();}
+    gpu.render(geometryDirty);
+    cachedIdleMesh=resting;
+
+    if(audit) audit.tick(ts);
+
+    adaptResolution(raw,ts);
+
+  } catch(err){
+    console.error(err);
+    message.textContent='渲染暂时不可用，请刷新页面';
+    return;
+  }
+
+  if(!raf) raf=requestAnimationFrame(frame);
+}
+
+/* ───────────────── 生命周期与完整资源清理 ───────────────── */
+
+function cancelInputs(){
+  for(const h of [...hands.values()]) finishHand(h,true);
+
+  hands.clear();
+  keyboardGrip=null;
+  pairGrip=null;
+
+  light.tx=0;
+  light.ty=0;
+}
+
+function pause(){
+  hidden=true;
+
+  if(raf){
+    cancelAnimationFrame(raf);
+    raf=0;
+  }
+
+  cancelInputs();
+
+  accumulator=0;
+  frameLast=0;
+
+  audio.pause();
+  audit?.onPause();
+}
+
+function resume(){
+  if(destroyed) return;
+
+  hidden=false;
+  frameLast=0;
+  accumulator=0;
+
+  audio.resume();
+  wake();
+}
+
+function dispose(){
+  if(destroyed) return;
+
+  destroyed=true;
+
+  if(raf) cancelAnimationFrame(raf);
+  raf=0;
+
+  cancelInputs();
+  controller.abort();
+  resizeObserver?.disconnect();
+
+  frameImage.onload=null;
+  frameImage.onerror=null;
+
+  if(gpu && !contextLost) gpu.dispose();
+  gpu=null;
+
+  audio.dispose();
+  audit?.dispose();
+
+  if(auditEnabled) delete window.pocketAudit;
+
+  fragments.length=0;
+  hands.clear();
+  performanceWindow.length=0;
+}
+
+listen(document,'visibilitychange',()=>{
+  if(document.hidden) pause();
+  else resume();
+});
+
+listen(window,'blur',cancelInputs);
+
+listen(window,'pagehide',e=>{
+  if(e.persisted) pause();
+  else dispose();
+});
+
+listen(window,'pageshow',e=>{
+  if(e.persisted){
+    resizePending=true;
+    resume();
+  }
+});
+
+listen(canvas,'webglcontextlost',e=>{
+  e.preventDefault();
+  contextLost=true;
+
+  if(raf) cancelAnimationFrame(raf);
+  raf=0;
+
+  cancelInputs();
+  gpu=null;
+
+  message.textContent='正在恢复光影';
+});
+
+listen(canvas,'webglcontextrestored',()=>{
+  if(destroyed) return;
+
+  try {
+    contextLost=false;
+    gpu=createRenderer();
+    resizePending=true;
+    frameLast=0;
+    accumulator=0;
+
+    message.textContent='';
+    wake();
+  } catch(err){
+    console.error(err);
+    message.textContent='图形环境恢复失败，请刷新页面';
+  }
+});
+
+/* ───────────────────────── 启动 ───────────────────────── */
+
+try {
+  gpu=createRenderer();
+  resize();
+
+  // 初始物理预稳定，使前后膜在显示第一帧前贴合内容物。
+  for(let i=0;i<24;i++) simulate();
+
+  buildSolid();
+  buildMembrane();
+  gpu.render();
+
+  wake();
+} catch(err){
+  console.error(err);
+  message.textContent='图形初始化失败，请使用支持 WebGL 2 的浏览器';
+}
+
+})();
+</script>
+</body>
+</html>
